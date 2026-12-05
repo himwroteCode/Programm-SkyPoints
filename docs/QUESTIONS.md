@@ -1,0 +1,111 @@
+# Assumptions, Gray Areas and Open Questions
+
+> Everything the assignment leaves unclear, in one place. Use §4 as the list to ask the interviewer.
+> The build follows the **Assumptions** below until an answer changes them. When an answer comes back, update the assumption, the PRD row it references, and the tests.
+
+---
+
+## 1. Assumptions
+
+| ID | Assumption | Why | Impact if wrong |
+|---|---|---|---|
+| A-1 | **Member ID is the business key**, not Member Name. | Names are not unique (two different `Mike`s in USA.xlsx and AUS.xlsx; millions of members will share names). Redemption JSON joins on `member_id`. | Switch the key in latest-wins + DQ-6 (one config value). |
+| A-2 | **"Latest record" = latest Last Flight Date**, tie-break by feed date, then line number. | Last Flight Date is the only activity timestamp in the record; it matches the "moved country" Excel case (Mike's latest flight is in AUS). | If "latest" means the newest file / extract timestamp, swap the ORDER BY. |
+| A-3 | **DOB is `MMDDYYYY`**, while other dates are `YYYYMMDD`. A 7-digit DOB has lost its leading zero. | Sample `03051985` with US-style dates in USA.xlsx (`6152022` = 06/15/2022). | If `DDMMYYYY`, ages shift for many members; format is a config value. |
+| A-4 | **Post Code is optional and may be absent** from the file. Columns are mapped by header name. | Spec lists it (pos 9) but the header and every sample row omit it. | None; header-driven parsing handles both. |
+| A-5 | **Post Code stored as VARCHAR**, not INT. | INT drops leading zeros (US `02134`), can't hold Canada `M5V 3L9` or UK codes; India has 6 digits but spec says length 5. | None functionally; safer superset. |
+| A-6 | **Country is required for routing**, though spec marks it not mandatory. Missing or unknown → quarantine (REJECTS), not a country table. | A member can't be routed without it. | Could instead route to a `TABLE_UNKNOWN`; one config flag. |
+| A-7 | Country codes are normalised to **ISO-3166 alpha-3** via an alias list (`AU`→`AUS`, `PHIL`→`PHL`). | Sample mixes ISO-3, ISO-2 and non-standard codes. | Table names stay the same; only the mapping list changes. |
+| A-8 | **Age and Stale are computed against the feed business date** (from the file name), not today's clock. | Re-running an old file must give the same answer. | Use `CURRENT_DATE` instead: one parameter. |
+| A-9 | **Null Last Flight Date ⇒ Stale_Member = 'Y'**. | A member who has never flown is not active. | Could be NULL or 'N'; one rule. |
+| A-10 | `Is_Active`: `A` active, `I` inactive. Inactive members are still loaded to country tables. | Only `A` seen; the business may still want inactive members visible. | Filter at routing step. |
+| A-11 | Each daily file is a **delta** (new/changed members). Members not in today's file are left unchanged; there are no hard deletes. | "Billions per day" across a "millions" member base suggests repeated/changed records, not a deletion feed. | If full snapshot, add "missing ⇒ inactive/delete" logic. |
+| A-12 | `AUS.xlsx`, `IND.xlsx`, `USA.xlsx` are **extra test fixtures** for per-country sources, not a production input format. | Not mentioned in the PDF; layouts differ from the spec. | If they are expected target outputs, compare our country tables to them instead. |
+| A-13 | Country table naming: `TABLE_<COUNTRY_NAME>` e.g. `TABLE_INDIA`, generated from reference data. | Assignment says `Table_India`. Snowflake upper-cases unquoted identifiers. | Rename template only. |
+| A-14 | Repeated `txn_id` on later days is a **status update**; latest feed wins. Sample shows `PENDING`, which implies later change. | Avoids double-counting miles. | If each row is an event, keep history (append-only) instead. |
+| A-15 | Snowflake is the production target; DuckDB stands in locally for tests and the live demo. | Assignment names Snowflake; a candidate laptop can't run Snowflake offline. | None for the design. |
+| A-16 | Files arrive compressed, possibly split into many parts per day. | Standard for billions of rows; enables parallel COPY. | Single huge file: add a split step. |
+| A-17 | Member names are stored as received (no case/title normalisation), only trimmed. | Avoid corrupting names like `McDonald`, `de la Cruz`. | — |
+| A-18 | **Ingestion is a daily batch `COPY INTO`** run by a Snowflake Tasks DAG (daily CRON root task) once the day's files are complete. Snowpipe is the fallback. | The assignment says "two feeds every day"; the `HHMMSSTT` in the file name is the only hint of several files a day, which batch COPY handles too. | If files arrive continuously and must be loaded within minutes, switch landing to Snowpipe auto-ingest (ADR-003). Nothing after RAW changes. |
+| A-19 | **Files land in Azure Blob Storage (ADLS Gen2)**, in a container partitioned by feed and `feed_date`; Snowflake (same Azure region) reads them via a storage integration + external stage. | The assignment never says where the files are or which cloud is used. Azure Blob is a common enterprise choice and integrates natively with Snowflake. | If the company is on AWS or GCP, only the stage/integration definition changes (S3 or GCS URL). |
+
+## 2. Gray areas (ambiguous, vague or contradictory in the document)
+
+| # | Where | What is unclear / contradictory |
+|---|---|---|
+| G-1 | Column spec | **Key Column = Member Name (Y)**, Member ID (N). Inverse of what makes sense; names are not unique. |
+| G-2 | Column spec vs header | Spec has **11 columns incl. Post Code**; header and sample rows have **10** and no Post Code. |
+| G-3 | Column spec | Post Code is **INT length 5**, which doesn't work for most countries. |
+| G-4 | Column spec | DOB is listed as DATE length 8 but its format (`03051985`) differs from other dates (`YYYYMMDD`). MMDDYYYY or DDMMYYYY? |
+| G-5 | Staging sample | DOB shows as `3051985`: leading zero lost, so the staging table typed it as a number. Is staging expected to keep that, or is it a bug to fix? |
+| G-6 | Staging sample | **Agent_Name is blank for 4 of 5 rows** in staging though present in the file. Data loss to detect, or intentional? |
+| G-7 | Staging sample | Column named **`County`** instead of Country; `Is_Active` became **`FLAG`**; `Enroll_Dt`, `Flight_Dt`, `TIER` renamed. Are these the required staging names? |
+| G-8 | Sample rows | Country values `USA`, `IND`, `PHIL`, `CAN`, `AU`: no single standard. `PHIL` (4 chars) isn't ISO. |
+| G-9 | Sample rows | State codes `ONT` (Canada, ISO is `ON`) and `NCR` (Philippines region). Is State validated? |
+| G-10 | Sample rows | Member IDs `223457`, `22345`, `2256`: different lengths in a VARCHAR(18). Truncation or valid? |
+| G-11 | Column spec | Country is **not mandatory** but is what the whole split depends on. |
+| G-12 | Column spec | Agent Name is **CHAR(255)** (fixed width, padded) vs Member Name VARCHAR(255). Likely a typo. |
+| G-13 | Problem statement | "**Latest record wins**": latest by what? Flight date, enrollment date, file date, or extract time? |
+| G-14 | Problem statement | "Millions of members" but "**billions of records every day**". Are records repeated per member per day (history, multiple sources), or is this just a scale target? |
+| G-15 | Deliverable 2 | **Stale: "days since Flight_Date > 90"**: since today, or since the feed date? What if Flight Date is null? |
+| G-16 | Deliverable 2 | **Age**: as of when (today / feed date / year-end)? Completed years or rounded? |
+| G-17 | File spec | "Date and Time format of the File – YYYYMMDD, **HHMMSSTT** or any other format": `TT` meaning (hundredths? AM/PM?), and no actual file name pattern given. |
+| G-18 | File spec | Each record **starts with a pipe** (`|H|`, `|D|`). Does it also end with one? Are pipes inside values escaped/quoted? |
+| G-19 | File spec | Header only; **no trailer/control record** with row count or checksum to prove completeness. |
+| G-20 | JSON feed | Is it one object per file, a JSON array, or NDJSON? |
+| G-21 | JSON feed | Partner value `SkyPoints` is the program itself, not a partner airline. Valid? |
+| G-22 | JSON feed | Allowed `status` values beyond `COMPLETED`/`PENDING`? Can a transaction be reversed or cancelled? |
+| G-23 | JSON feed | `feed_date` inside the payload vs file date: which governs? Can they differ? |
+| G-24 | Excel files | Three per-country Excel files with **different layouts** and no Country column are provided but **not mentioned** in the PDF. Inputs, expected outputs or distractors? |
+| G-25 | Excel files | `IND.xlsx` has **Individual or Corporate (I/C)**, which is not in the spec. Keep it? |
+| G-26 | Excel files | `AUS.xlsx` has literal `NULL` text and invalid date `2021-13-13`; `USA.xlsx` stores dates as integers (`1052022`). Reject or repair? |
+| G-27 | Country tables | Should a moved member be **deleted** from the old country table, or kept with an inactive/history flag? |
+| G-28 | Deliverable 1 | "DDL for raw/landing, staging, and country tables (e.g. in Snowflake)": is Snowflake required, or is any SQL engine fine for the demo? |
+
+## 3. Data issues found in the samples (evidence)
+
+| Source | Row | Issue | Handled by |
+|---|---|---|---|
+| PDF flat file | Mateo | Country `PHIL` (non-ISO, 4 chars) | Alias map → `PHL` (DQ-9) |
+| PDF flat file | Jacob | Country `AU` (ISO-2) | Alias map → `AUS` (DQ-9) |
+| PDF flat file | Nora, Jacob | Member ID `22345`, `2256` shorter than others | DQ-5 warning |
+| PDF flat file | All | DOB `MMDDYYYY` vs others `YYYYMMDD` | A-3 |
+| PDF flat file | All | Post Code missing | A-4 |
+| PDF flat file | All | Same Enrollment/Flight/DOB/Agent for every member (looks copy-pasted test data) | DQ-15 logic still checked |
+| PDF flat file | All | Last flight 2012 → everyone is stale | FR-5 |
+| PDF staging | 4 rows | Agent_Name lost | DQ-26 |
+| PDF staging | All | DOB `3051985` leading zero lost | FR-3 padding |
+| AUS.xlsx | Mike | DOB = text `NULL` | NULL handling, AGE NULL |
+| AUS.xlsx | Jonnathan | Enrollment `2021-13-13` invalid | DQ-3 reject |
+| USA.xlsx | All | Dates as ints, no leading zero | Excel adapter pads to 8 |
+| USA/AUS.xlsx | Mike | Same name in two countries, different IDs | Shows why name can't be the key (A-1) |
+| IND.xlsx | All | Extra `Individual or Corporate` column | Kept in RAW, ignored downstream (Q-12) |
+
+## 4. Open questions to ask the interviewer (priority order)
+
+**Must-ask (change the design):**
+1. Q-1: Which field is the **unique key**: Member ID or Member Name? The spec says Name. (G-1)
+2. Q-2: What decides **"latest"** when a member moves: Last Flight Date, file/extract date, or something else? (G-13)
+3. Q-3: Is each daily file a **full snapshot** or a **delta**? If full, should members missing from today's file be deactivated/deleted? (A-11)
+4. Q-4: When a member moves country, should they be **removed** from the old country table, or kept as history (SCD Type 2)? Do redemptions need the country **at the time of the transaction**? (G-27)
+5. Q-5: What is the **DOB format**: MMDDYYYY or DDMMYYYY? (G-4)
+6. Q-6: What are the **Excel files** for: extra inputs, expected outputs, or test data? (G-24)
+
+**Should-ask (change rules/validation):**
+7. Q-7: Stale and Age: relative to **run date or file business date**? Stale value when Flight Date is null? (G-15, G-16)
+8. Q-8: Where should records with **missing/unknown country** go: rejected, or a catch-all table? (G-11)
+9. Q-9: What is the official **country code list** (ISO-3?) and should we auto-map `AU`, `PHIL`?
+10. Q-10: Is **Post Code** sent or not? If yes, what format? (G-2, G-3)
+11. Q-11: What is the valid **Member ID** format/length? (G-10)
+12. Q-12: Keep extra source columns like `Individual or Corporate`? (G-25)
+13. Q-13: What should happen to **rejected rows**: reported back to the Source System, reprocessed next day, or just logged?
+14. Q-14: Can the file have a **trailer record** with a row count/checksum? (G-19)
+15. Q-15: JSON: NDJSON vs array? Full list of `status` values? Can a txn be cancelled? Which date governs: payload `feed_date` or file name? (G-20..G-23)
+16. Q-16: What is the **SLA** (by what time must country tables be ready)? Do files arrive once a day, or **throughout the day**? Any near-real-time need? (Decides batch `COPY INTO` vs Snowpipe, A-18)
+17. Q-16b: **Where do the files land, and which cloud is the company on** (Azure, AWS, GCP)? Is Snowflake in the same region? (A-19)
+18. Q-17: Is there a **data retention**/GDPR delete requirement for member PII?
+
+**Nice-to-ask (demo scope):**
+18. Q-18: Is a local engine (DuckDB) acceptable for the live demo with Snowflake SQL provided alongside, or do you expect a live Snowflake trial account?
+19. Q-19: Should the staging column names match the sample (`Mem_Id`, `Enroll_Dt`, `County`, `FLAG`) exactly? (G-7)
+20. Q-20: Should the pipeline scale proof be an actual large-volume run (e.g. 10M generated rows) or a written design?

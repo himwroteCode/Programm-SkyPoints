@@ -1,0 +1,83 @@
+flowchart LR
+    subgraph sourceLayer ["1. Source System - daily"]
+        memberFile[/"Member profile file - pipe delimited H and D records"/]
+        redemptionFeed[/"Redemption feed - JSON or NDJSON"/]
+    end
+
+    subgraph landingLayer ["2. Landing - Azure and Snowflake"]
+        blob[("Azure Blob Storage ADLS Gen2 - /members/ and /redemptions/ by feed_date")]
+        stage[["Snowflake external stage via storage integration - no keys in SQL"]]
+        loader[["Batch COPY INTO per feed_date - DuckDB locally"]]
+        scheduler(["Snowflake Tasks DAG - root CRON task - one run per feed_date"])
+    end
+
+    subgraph rawLayer ["3. RAW - stored as received"]
+        rawMember[("RAW.MEMBER_PROFILE_RAW - all VARCHAR plus lineage")]
+        rawRedemption[("RAW.REDEMPTION_RAW - VARIANT payload")]
+    end
+
+    subgraph stagingLayer ["4. STAGING - typed and standardised"]
+        standardise[["Standardise - trim, NULLs, dates, country aliases"]]
+        derive[["Derive Age and Stale_Member as of feed_date"]]
+        flatten[["Flatten redemptions with LATERAL FLATTEN"]]
+        dqGate{"Data quality checks DQ-1 to DQ-26"}
+        stgMember[("STG.MEMBER_PROFILE")]
+        stgRedemption[("STG.REDEMPTION")]
+    end
+
+    subgraph coreLayer ["5. CORE"]
+        latestWins[["Latest record wins - MERGE by Member ID"]]
+        master[("CORE.MEMBER_MASTER - one row per member")]
+        redemptionMerge[["Dedup by txn_id - latest status wins"]]
+        coreRedemption[("CORE.REDEMPTION")]
+    end
+
+    subgraph countryLayer ["6. Country tables - generated from REF.COUNTRY"]
+        router[["Route by COUNTRY_CODE and remove from old country"]]
+        tIndia[("TABLE_INDIA")]
+        tUsa[("TABLE_USA")]
+        tAus[("TABLE_AUSTRALIA")]
+        tOther[("TABLE_xxx - one per country")]
+    end
+
+    subgraph consumeLayer ["7. Consumption"]
+        joinView[("VW_MEMBER_REDEMPTIONS - redemptions joined to member master")]
+    end
+
+    subgraph controlLayer ["Control and quality"]
+        refData[("REF.COUNTRY and REF.TIER - aliases AU to AUS, PHIL to PHL")]
+        rejects[("REJECTS tables - row, rule, reason")]
+        audit[("AUDIT.LOAD_LOG and DQ_RESULTS - checksums and counts")]
+    end
+
+    memberFile -->|"Drops daily"| blob
+    redemptionFeed -->|"Drops daily"| blob
+    blob -->|"Read via"| stage
+    stage --> loader
+    scheduler -.->|"Triggers daily"| loader
+    loader -->|"Loads"| rawMember
+    loader -->|"Loads"| rawRedemption
+    loader -.->|"Skips loaded files"| audit
+
+    rawMember --> standardise
+    refData -.->|"Lookup"| standardise
+    standardise --> derive
+    derive --> dqGate
+    rawRedemption --> flatten
+    flatten --> dqGate
+    dqGate -->|"Valid members"| stgMember
+    dqGate -->|"Valid txns"| stgRedemption
+    dqGate -.->|"Invalid"| rejects
+    dqGate -.->|"Counts"| audit
+
+    stgMember --> latestWins
+    latestWins --> master
+    stgRedemption --> redemptionMerge
+    redemptionMerge --> coreRedemption
+
+    master --> router
+    refData -.->|"Table list"| router
+    router --> tIndia & tUsa & tAus & tOther
+
+    master --> joinView
+    coreRedemption -->|"Join on Member ID"| joinView

@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Local pipeline artefacts
+*.duckdb
+*.duckdb.wal
+data/landing/
+data/generated/
+
+# Secrets and local config
+.env
+*.pem
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+~$*.xlsx
+
+# Assignment brief kept out of the repo (may be confidential)
+docs/source/
+
+# Local agent instructions — never sync to the remote
+docs/CLAUDE.md
+
+# Local history bundle; it still contains docs/CLAUDE.md
+skypoints.bundle

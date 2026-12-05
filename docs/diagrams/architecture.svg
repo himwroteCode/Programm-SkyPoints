@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2640" height="661" viewBox="0 0 2640 661" font-family="Helvetica, Arial, sans-serif" xmlns:c2pa="http://c2pa.org/manifest">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4B5563"/></marker></defs>
+<rect width="2640" height="661" fill="#FFFFFF"/>
+<text x="30" y="40" font-size="22" font-weight="bold" fill="#111827">SkyPoints member data pipeline: proposed architecture</text>
+<text x="30" y="64" font-size="13" fill="#4B5563">Snowflake in production, DuckDB locally (local folder mirrors the blob layout). Files land in Azure Blob. Solid = data flow, dashed = control / quality. Blue = process, red = DQ gate, yellow = Snowflake Tasks scheduler, white = table/file. Ingestion: daily batch COPY INTO (Snowpipe = fallback).</text>
+<rect x="34" y="42.5" width="207" height="456.0" rx="10" fill="#F3F4F6" stroke="#D1D5DB"/>
+<text x="44" y="62.5" font-size="13" font-weight="bold" fill="#374151">1. Source system (daily)</text>
+<rect x="249" y="42.5" width="422" height="456.0" rx="10" fill="#EEF2FF" stroke="#D1D5DB"/>
+<text x="259" y="62.5" font-size="13" font-weight="bold" fill="#374151">2. Landing (Azure + Snowflake)</text>
+<rect x="679" y="42.5" width="207" height="456.0" rx="10" fill="#FEF3C7" stroke="#D1D5DB"/>
+<text x="689" y="62.5" font-size="13" font-weight="bold" fill="#374151">3. RAW (as received)</text>
+<rect x="894" y="42.5" width="852" height="456.0" rx="10" fill="#ECFDF5" stroke="#D1D5DB"/>
+<text x="904" y="62.5" font-size="13" font-weight="bold" fill="#374151">4. STAGING (typed, validated)</text>
+<rect x="1754" y="42.5" width="422" height="456.0" rx="10" fill="#EFF6FF" stroke="#D1D5DB"/>
+<text x="1764" y="62.5" font-size="13" font-weight="bold" fill="#374151">5. CORE</text>
+<rect x="2184" y="42.5" width="422" height="332.5" rx="10" fill="#FDF2F8" stroke="#D1D5DB"/>
+<text x="2194" y="62.5" font-size="13" font-weight="bold" fill="#374151">6. Country tables</text>
+<rect x="2184" y="384.5" width="422" height="113.99999999999997" rx="10" fill="#F5F3FF" stroke="#D1D5DB"/>
+<text x="2194" y="404.5" font-size="13" font-weight="bold" fill="#374151">7. Consumption</text>
+<rect x="464" y="517.5" width="1282" height="104.49999999999997" rx="10" fill="#FEF2F2" stroke="#D1D5DB"/>
+<text x="474" y="537.5" font-size="13" font-weight="bold" fill="#374151">Control &amp; quality</text>
+<path d="M225.0,216.0 L245.0,216.0 L245.0,225.5 L265.0,225.5" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M225.0,406.0 L245.0,406.0 L245.0,225.5 L265.0,225.5" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M352.5,256.5 L352.5,322.75" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M440.0,353.75 L460.0,353.75 L460.0,311.0 L480.0,311.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M440.0,453.5 L522.5,453.5 L522.5,342.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="527.5" y="445.5" font-size="11" fill="#1F2937" font-style="italic">triggers</text>
+<path d="M655.0,311.0 L675.0,311.0 L675.0,216.0 L695.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="679.0" y="259.5" font-size="11" fill="#1F2937" font-style="italic">loads</text>
+<path d="M655.0,311.0 L675.0,311.0 L675.0,406.0 L695.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="679.0" y="354.5" font-size="11" fill="#1F2937" font-style="italic">loads</text>
+<path d="M567.5,342.0 L567.5,565.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="573.5" y="453.5" font-size="11" fill="#1F2937" font-style="italic">skip loaded files</text>
+<path d="M870.0,216.0 L890.0,216.0 L890.0,216.0 L910.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1085.0,216.0 L1105.0,216.0 L1105.0,216.0 L1125.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M997.5,565.0 L997.5,247.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="1003.5" y="406.0" font-size="11" fill="#1F2937" font-style="italic">lookup</text>
+<path d="M1300.0,216.0 L1320.0,216.0 L1320.0,311.0 L1340.0,311.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M870.0,406.0 L997.5,406.0 L997.5,406.0 L1125.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1300.0,406.0 L1320.0,406.0 L1320.0,311.0 L1340.0,311.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1515.0,311.0 L1535.0,311.0 L1535.0,216.0 L1555.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="1539.0" y="259.5" font-size="11" fill="#1F2937" font-style="italic">valid</text>
+<path d="M1515.0,311.0 L1535.0,311.0 L1535.0,406.0 L1555.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="1539.0" y="354.5" font-size="11" fill="#1F2937" font-style="italic">valid</text>
+<path d="M1427.5,342.0 L1427.5,565.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="1433.5" y="453.5" font-size="11" fill="#1F2937" font-style="italic">invalid</text>
+<path d="M1730.0,216.0 L1750.0,216.0 L1750.0,216.0 L1770.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1945.0,216.0 L1965.0,216.0 L1965.0,216.0 L1985.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1730.0,406.0 L1750.0,406.0 L1750.0,406.0 L1770.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1945.0,406.0 L1965.0,406.0 L1965.0,406.0 L1985.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2160.0,216.0 L2180.0,216.0 L2180.0,216.0 L2200.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,121.0 L2415.0,121.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,197.0 L2415.0,197.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,273.0 L2415.0,273.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,349.0 L2415.0,349.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2160.0,216.0 L2180.0,216.0 L2180.0,463.0 L2200.0,463.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2160.0,406.0 L2180.0,406.0 L2180.0,463.0 L2200.0,463.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="50.0" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.8"/>
+<text x="137.5" y="213.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Member profile file</text>
+<text x="137.5" y="227.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">|H| + |D| pipe-delimited</text>
+<rect x="50.0" y="375" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.8"/>
+<text x="137.5" y="403.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Redemption feed</text>
+<text x="137.5" y="417.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">JSON / NDJSON</text>
+<rect x="265.0" y="194.5" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="352.5" y="215.5" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Azure Blob (ADLS Gen2)</text>
+<text x="352.5" y="229.5" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">/members/ /redemptions/</text>
+<text x="352.5" y="243.5" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">feed_date=YYYYMMDD/</text>
+<rect x="265.0" y="322.75" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="352.5" y="343.75" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Snowflake external stage</text>
+<text x="352.5" y="357.75" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">via storage integration</text>
+<text x="352.5" y="371.75" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">(no keys in SQL)</text>
+<rect x="480.0" y="280" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="567.5" y="301.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Batch COPY INTO</text>
+<text x="567.5" y="315.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">per feed_date</text>
+<text x="567.5" y="329.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">(DuckDB locally)</text>
+<rect x="695.0" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="782.5" y="213.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">RAW.MEMBER_PROFILE_RAW</text>
+<text x="782.5" y="227.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">all VARCHAR + lineage</text>
+<rect x="695.0" y="375" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="782.5" y="403.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">RAW.REDEMPTION_RAW</text>
+<text x="782.5" y="417.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">VARIANT payload</text>
+<rect x="910.0" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="997.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Standardise</text>
+<text x="997.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">trim, NULLs, dates,</text>
+<text x="997.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">country aliases</text>
+<rect x="1125.0" y="375" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="1212.5" y="403.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Flatten redemptions</text>
+<text x="1212.5" y="417.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">LATERAL FLATTEN</text>
+<rect x="1125.0" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="1212.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Derive Age +</text>
+<text x="1212.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">Stale_Member (&gt;90d)</text>
+<text x="1212.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">as of feed_date</text>
+<rect x="1340.0" y="280" width="175" height="62" rx="30" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.8"/>
+<text x="1427.5" y="308.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">DQ checks</text>
+<text x="1427.5" y="322.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">DQ-1 .. DQ-26</text>
+<rect x="1555.0" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="1642.5" y="220.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">STG.MEMBER_PROFILE</text>
+<rect x="1555.0" y="375" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="1642.5" y="410.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">STG.REDEMPTION</text>
+<rect x="1770.0" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="1857.5" y="213.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Latest record wins</text>
+<text x="1857.5" y="227.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">MERGE by Member ID</text>
+<rect x="1770.0" y="375" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="1857.5" y="403.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Dedup by txn_id</text>
+<text x="1857.5" y="417.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">latest status wins</text>
+<rect x="1985.0" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2072.5" y="213.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CORE.MEMBER_MASTER</text>
+<text x="2072.5" y="227.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">one row per member</text>
+<rect x="1985.0" y="375" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2072.5" y="410.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CORE.REDEMPTION</text>
+<rect x="2200.0" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="2287.5" y="213.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Route by COUNTRY_CODE</text>
+<text x="2287.5" y="227.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">remove from old country</text>
+<rect x="2415.0" y="90" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2502.5" y="125.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_INDIA</text>
+<rect x="2415.0" y="166.0" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2502.5" y="201.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_USA</text>
+<rect x="2415.0" y="242.0" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2502.5" y="277.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_AUSTRALIA</text>
+<rect x="2415.0" y="318.0" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2502.5" y="346.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_&lt;COUNTRY&gt;</text>
+<text x="2502.5" y="360.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">one per REF.COUNTRY row</text>
+<rect x="2200.0" y="432.0" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2287.5" y="453.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">VW_MEMBER_REDEMPTIONS</text>
+<text x="2287.5" y="467.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">redemptions joined to</text>
+<text x="2287.5" y="481.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">member master (member_id)</text>
+<rect x="265.0" y="422.5" width="175" height="62" rx="8" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.8"/>
+<text x="352.5" y="443.5" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Snowflake Tasks DAG</text>
+<text x="352.5" y="457.5" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">root CRON task, daily</text>
+<text x="352.5" y="471.5" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">one run per feed_date</text>
+<rect x="480.0" y="565" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="567.5" y="593.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">AUDIT.LOAD_LOG +</text>
+<text x="567.5" y="607.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">DQ_RESULTS</text>
+<rect x="910.0" y="565" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="997.5" y="593.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">REF.COUNTRY / REF.TIER</text>
+<text x="997.5" y="607.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">AU-&gt;AUS, PHIL-&gt;PHL</text>
+<rect x="1340.0" y="565" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="1427.5" y="593.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">REJECTS tables</text>
+<text x="1427.5" y="607.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">row + rule + reason</text>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo3M2VkYWQ5NS0wMzRmLTQ1NDctYTNjYy0yODliNjcxYWQ4ZmMAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaN7fc0KryKITQmoI9hKdrCwAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDowM2Q1NjE0ZS1hMzM4LTRhODItYmQ1Yy03N2U0ZmRhZDIzMDZscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoH02YFAOJJAkY1iW/OStxzgAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggMoekv5I1v133t5MrA6vTC11nNfwx8zoKg4WzGlOA2bmkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaA9UPyNDo+Rehgyre4eWxaAAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIAk+WaMHztG7jkUEmVjUwpWZZiGkmgASeanQVyCmrY4fZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GUG4Zmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjczZWRhZDk1LTAzNGYtNDU0Ny1hM2NjLTI4OWI2NzFhZDhmYy9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOmM0ZWYyZjAxLTA3N2ItNGZjYy1iMDcxLTRiYjVjNWU2MjM4M3JjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCAyh6S/kjW/Xfe3kysDq9MLXWc1/DHzOgqDhbMaU4DZuaJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFgg5ei+0AHCCVyN7YWBSZoOVH1ssn41S4XHNRQ2D+8/4xWiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggnGVzKE703Y3MZNixklc5BCKSCADeefc2tCesY64cdR10Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQJzMtNZeEwTuMXVm4gKCiBgYzM+6CFB6FgfhXouBgjcytVzpxssNBJWP/pI9WPEM0VyfjF8iIJe17N1dodVAaoE=</c2pa:manifest></metadata></svg>
