@@ -1,8 +1,8 @@
 # BRD — SkyPoints Member Data Pipeline
 
-> Business Requirements Document. Audience: business stakeholders, interviewers, and the engineer (or Claude Code) who builds the solution.
-> Source: `docs/source/assignment.pdf` (Incubyte Data Engineer — Technical Assessment).
-> Companion docs: [PRD.md](PRD.md) (how to build it), [QUESTIONS.md](QUESTIONS.md) (assumptions, gray areas, open questions), [README.md](README.md).
+> Business Requirements Document. Audience: business stakeholders, the loyalty operations team, and the engineers who build and run the pipeline.
+> Source: the SkyPoints feed interface specification and sample extracts from the Source System.
+> Companion docs: [PRD.md](PRD.md) (how to build it), [QUESTIONS.md](QUESTIONS.md) (assumptions, gray areas, open questions), [README](../README.md).
 
 ---
 
@@ -42,16 +42,16 @@ Volume target: **billions of records per day across both feeds.**
 ## 4. Scope
 
 **In scope**
-- Ingest the daily flat file and JSON feed, which the Source System drops into Azure Blob Storage (assumed; the assignment doesn't say), into a raw/landing layer.
+- Ingest the daily flat file and JSON feed, which the Source System drops into Azure Blob Storage (assumed; the interface specification doesn't say), into a raw/landing layer.
 - Stage, standardise and validate member data; add `Age` and `Stale_Member`.
 - Split members into per-country target tables with "latest record wins".
 - Flatten the JSON redemption feed into a queryable table; define the join to members.
 - Data validations: mandatory fields, key uniqueness, format/domain checks, plus checks for issues seen in the sample data.
 - DDL for raw, staging and country tables (Snowflake dialect as the reference target).
-- A runnable local demo for a live walkthrough in the interview.
-- Automated tests (TDD) and incremental git commits.
+- A local runtime (DuckDB) so the full pipeline can be run and walked through on sample data without a cloud account.
+- Automated tests (test-first) and small, incremental git commits.
 
-**Out of scope** (unless the interviewer says otherwise)
+**Out of scope** (unless stakeholders decide otherwise)
 - Building the Source System extract itself.
 - Real Snowflake account provisioning, CI/CD to cloud, orchestration in production (described, not built).
 - BI dashboards, PII masking policies beyond documenting them, GDPR deletion flows.
@@ -101,15 +101,15 @@ These are why validation is a first-class requirement. Full technical list is in
 - **Security**: member data is PII (name, DOB); access to country tables is restricted by role.
 - **Maintainability**: clean code, automated tests, documented decisions.
 
-## 9. Deliverables (from the assignment)
+## 9. Deliverables
 
 1. DDL for raw/landing, staging and country-specific target tables (Snowflake).
 2. Staging load with derived `Age` and `Stale_Member` columns.
 3. Transformation logic (SQL and/or Python) to split members per country with "latest record wins".
 4. JSON redemption feed flattened into a queryable table + documented join to member data.
 5. Data validations: mandatory fields, key uniqueness, and checks for issues in the sample data.
-6. Live demonstration (if moving to interview).
-7. Implicit: production-quality code, tests, incremental commits, evidence of thoughtful AI use.
+6. A walkthrough of the pipeline end to end on the sample data.
+7. Production-quality code with automated tests, small incremental commits and documented design decisions.
 
 ## 10. Assumptions (business)
 

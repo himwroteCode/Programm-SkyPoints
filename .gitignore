@@ -28,11 +28,6 @@ data/generated/
 Thumbs.db
 ~$*.xlsx
 
-# Assignment brief kept out of the repo (may be confidential)
+# Source specifications and local working files (kept out of the repo)
 docs/source/
-
-# Local agent instructions — never sync to the remote
-docs/CLAUDE.md
-
-# Local history bundle; it still contains docs/CLAUDE.md
 skypoints.bundle

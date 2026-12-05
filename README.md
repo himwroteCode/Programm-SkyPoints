@@ -1,6 +1,6 @@
 # SkyPoints Member Data Pipeline
 
-A scalable ELT pipeline for the SkyPoints airline loyalty program (Incubyte Data Engineer assessment). It ingests a daily pipe-delimited **member profile** file and a daily **JSON redemption** feed, validates them, derives **Age** and **Stale_Member**, routes each member to **exactly one country table** using **latest record wins**, and flattens redemptions into a table that joins back to members.
+A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a daily pipe-delimited **member profile** file and a daily **JSON redemption** feed, validates them, derives **Age** and **Stale_Member**, routes each member to **exactly one country table** using **latest record wins**, and flattens redemptions into a table that joins back to members.
 
 > Status: **design complete, build pending.** This README describes the target solution. Sections marked *(after build)* are filled in as milestones land.
 
@@ -10,10 +10,9 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program (Incubyte Data
 |---|---|
 | [BRD.md](docs/BRD.md) | Why: business problem, objectives, rules, scope |
 | [PRD.md](docs/PRD.md) | What and how: architecture, data model, requirements with acceptance criteria, DQ rules, milestones |
-| [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, questions for the interviewer |
+| [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, open questions for stakeholders |
 | [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications) |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed architecture diagram (SVG, editable draw.io and Mermaid) |
-| [docs/CLAUDE.md](docs/CLAUDE.md) | Rules for AI-assisted, test-first build |
 | [docs/diagrams/](docs/diagrams/) | Architecture diagram sources (draw.io, Mermaid, SVG) |
 
 ## Architecture at a glance
@@ -36,7 +35,7 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program (Incubyte Data
 Key design choices (details in PRD §2–§3):
 - **ELT in the warehouse**: set-based SQL scales to billions of rows; Python only orchestrates and validates config.
 - **Azure Blob landing + Snowflake external stage**: files never pass through a server of ours; S3/GCS would only change the stage definition.
-- **Snowflake for production, DuckDB locally**: same logic, two dialects. Tests and the live demo run on a laptop with no cloud account.
+- **Snowflake for production, DuckDB locally**: same logic, two dialects. Tests and local runs work on a laptop with no cloud account.
 - **RAW stores everything as strings**: one bad value never fails a billion-row load; bad rows are rejected later with a reason.
 - **Member master + country tables**: one row per member in `CORE.MEMBER_MASTER`, then routed. A member can never be in two country tables.
 - **Incremental and idempotent**: file checksums in `CTL.FILE_REGISTRY`, MERGE everywhere, `as_of` = feed business date.
@@ -60,7 +59,7 @@ Key design choices (details in PRD §2–§3):
 # Requirements: Python 3.11+, uv (or pip)
 uv sync                     # install deps
 make test                   # ruff + pytest + coverage
-make demo                   # runs the pipeline on the assignment samples into ./skypoints.duckdb
+make demo                   # runs the pipeline on the sample feeds into ./skypoints.duckdb
 
 # Or step by step
 uv run skypoints run --members data/sample/members_20240115_09000000.txt \
@@ -69,9 +68,9 @@ uv run skypoints run --members data/sample/members_20240115_09000000.txt \
 uv run skypoints report     # loaded/rejected counts, rejects by rule, members per country
 ```
 
-## Live demo script *(after build)*
+## Walkthrough on sample data *(after build)*
 
-1. `make reset demo` on the assignment sample → show `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES` (from `PHIL`), `TABLE_CANADA`, `TABLE_AUSTRALIA` (from `AU`), with `AGE` and `STALE_MEMBER`.
+1. `make reset demo` on the sample feeds → show `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES` (from `PHIL`), `TABLE_CANADA`, `TABLE_AUSTRALIA` (from `AU`), with `AGE` and `STALE_MEMBER`.
 2. Show DQ warnings for IDs `22345` and `2256`, and the reconciliation summary.
 3. Load a day-2 file where member `223457` moves USA → IND. Show it left `TABLE_USA` and appears in `TABLE_INDIA` with `PREVIOUS_COUNTRY_CODE = USA`.
 4. Re-run day 2: nothing changes (idempotent, file marked `DUPLICATE` in the file registry).
@@ -89,6 +88,6 @@ See PRD §9. Short version: `sql/{snowflake,duckdb}/`, `src/skypoints/{ingest,tr
 
 The build follows the assumptions in [QUESTIONS.md §1](docs/QUESTIONS.md#1-assumptions). The most important ones: **Member ID is the key**, **latest = latest Last Flight Date**, **DOB is MMDDYYYY**, **Age/Stale are computed as of the feed date**, **unknown countries are quarantined**.
 
-## How AI was used
+## Development approach
 
-Claude was used to analyse the assignment, list ambiguities, draft these docs, and pair on TDD implementation. Every generated piece is reviewed, covered by tests written first, and committed in small steps so the evolution is visible in git history.
+Requirements, assumptions and design decisions are written down first (BRD, PRD, QUESTIONS, DECISIONS), then the pipeline is built test-first in small commits, one milestone at a time. Development is AI-assisted (Claude as a pair programmer for analysis, documentation drafts and implementation); every change is reviewed and covered by tests before it is committed.

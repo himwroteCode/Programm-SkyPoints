@@ -1,11 +1,11 @@
 # PRD — SkyPoints Member Data Pipeline
 
-> Product/Technical Requirements Document. Written so that Claude Code (or any engineer) can build the solution from it, step by step, test-first.
-> Business context: [BRD.md](BRD.md). Ambiguities and decisions: [QUESTIONS.md](QUESTIONS.md). Source: `docs/source/assignment.txt`.
+> Product/Technical Requirements Document. Written so that any engineer can build the solution from it, step by step, test-first.
+> Business context: [BRD.md](BRD.md). Ambiguities and decisions: [QUESTIONS.md](QUESTIONS.md). Source: the SkyPoints feed interface specification.
 
 ---
 
-## 0. How to use this document (for Claude Code)
+## 0. How to use this document
 
 1. Read §1–§6 for what to build. Build in the order of §11 (milestones), **one milestone = one or more small commits**.
 2. Work **TDD**: write the failing test from the acceptance criteria (AC) first, then the code, then refactor.
@@ -17,7 +17,7 @@
 
 ## 1. Goal
 
-Build an **ELT pipeline** that ingests two daily feeds (pipe-delimited member profiles and a JSON redemption feed), validates and standardises them, derives `Age` and `Stale_Member`, routes each member to **exactly one country table** using **latest record wins**, and flattens redemptions into a joinable table. It must be designed for **billions of rows/day** and runnable **locally for a live demo**.
+Build an **ELT pipeline** that ingests two daily feeds (pipe-delimited member profiles and a JSON redemption feed), validates and standardises them, derives `Age` and `Stale_Member`, routes each member to **exactly one country table** using **latest record wins**, and flattens redemptions into a joinable table. It must be designed for **billions of rows/day** and runnable **locally on a laptop** for development, tests and walkthroughs.
 
 ## 2. Solution approach (recommended)
 
@@ -25,19 +25,19 @@ Build an **ELT pipeline** that ingests two daily feeds (pipe-delimited member pr
 
 | Target | Purpose | Engine |
 |---|---|---|
-| Local / demo / tests | Live demo on a laptop, fast pytest suite | **DuckDB** (embedded, columnar, out-of-core, reads CSV/JSON/Parquet natively) |
-| Production (reference) | The scale story the interviewer asked for | **Snowflake** (Azure Blob external stage + daily batch COPY INTO, VARIANT + LATERAL FLATTEN, MERGE, clustering) |
+| Local / dev / tests | Local runs and walkthroughs without a cloud account, fast pytest suite | **DuckDB** (embedded, columnar, out-of-core, reads CSV/JSON/Parquet natively) |
+| Production (reference) | Billions of rows per day | **Snowflake** (Azure Blob external stage + daily batch COPY INTO, VARIANT + LATERAL FLATTEN, MERGE, clustering) |
 
 - SQL is the primary transformation language (set-based, scales on the warehouse). Python orchestrates, parses config, runs validations and the CLI.
-- Snowflake DDL/DML lives in `sql/snowflake/` as a deliverable. DuckDB equivalents in `sql/duckdb/` are what tests execute. Keep the two dialects as close as possible and note differences in comments.
+- Snowflake DDL/DML lives in `sql/snowflake/`. DuckDB equivalents in `sql/duckdb/` are what tests execute. Keep the two dialects as close as possible and note differences in comments.
 - Medallion-style layers: `RAW` (landing, as received) → `STAGING` (typed, standardised, derived, validated) → `CORE` (member master, latest-wins) → `COUNTRY` tables, plus `STG.REJECTS` (quarantine) and the `CTL` schema (run control, audit, file registry, country control; §5.3).
 - **Operability is part of the design, not an afterthought** (§3.2–§3.7): one entry point `SP_RUN_LOAD` with `INCREMENTAL` / `FULL` / `RANGE` modes and a dry run, run and step audit tables, a file registry, a rejects table with thresholds, a country control table with auto-onboarding and an on/off switch per country, warehouse sizing per mode, short Time Travel retention and zero-copy snapshots before big reloads and one run summary email per run plus immediate alerts for urgent events (ADR-006 to ADR-011).
 
-Why not Spark: the assignment names Snowflake; Snowflake scales compute elastically and does the heavy lifting in SQL. Spark is mentioned in the README as an alternative for pre-processing if files ever arrive in a shape Snowflake can't COPY. (ADR-001 in `docs/DECISIONS.md`.)
+Why not Spark: Snowflake is the target warehouse; Snowflake scales compute elastically and does the heavy lifting in SQL. Spark is mentioned in the README as an alternative for pre-processing if files ever arrive in a shape Snowflake can't COPY. (ADR-001 in `docs/DECISIONS.md`.)
 
 **Ingestion is a daily batch `COPY INTO`** (ADR-003): a Snowflake Tasks DAG (ADR-005) starts one run per `feed_date` once the day's files are in the stage. Snowpipe auto-ingest is a documented fallback, used only if files arrive continuously and must be loaded within minutes. Only the landing step changes in that case; RAW onwards is identical.
 
-**Landing is Azure Blob Storage (ADLS Gen2)** (ADR-004). The assignment does not say where files live; this is our assumption (A-19). Layout:
+**Landing is Azure Blob Storage (ADLS Gen2)** (ADR-004). The interface specification does not say where files live; this is our assumption (A-19). Layout:
 
 ```
 skypoints-landing (container)
@@ -146,7 +146,7 @@ flowchart LR
 
 **Local equivalent:** the Python CLI (`skypoints run --mode incremental|full|range --from ... --to ... [--dry-run]`) runs the same steps in the same order on DuckDB and writes the same `CTL` tables. It does not imitate the scheduler, warehouse sizing, Time Travel or clones (a snapshot locally is a copy of the DuckDB file).
 
-Deliverables: `sql/snowflake/03_ctl.sql` (control tables and seed config), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
+SQL files: `sql/snowflake/03_ctl.sql` (control tables and seed config), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
 
 #### 3.2 Load control: one entry point, three modes, dry run (ADR-006)
 
@@ -366,7 +366,7 @@ Sizes are starting points to tune from the step timings in `CTL.STEP_LOG`. A lar
 - `CTL.ALERT_LOG` records every alert sent: event, alert key (e.g. `FILES_MISSING:2024-01-15`), severity, first sent, last sent, status `OPEN` / `RESOLVED`. It gives **dedupe** (an open alert is not resent more often than `ALERT_REPEAT_HOURS`) and a **recovery notice** ("files for 2024-01-15 arrived at 03:40, run SUCCEEDED") when the condition clears.
 - `SP_SEND_RUN_SUMMARY(:run_id)` builds an HTML email from `CTL.PIPELINE_RUN`, `CTL.STEP_LOG`, `CTL.FILE_REGISTRY`, `CTL.DQ_RESULTS`, `CTL.COUNTRY_CONTROL` and sends it with `SYSTEM$SEND_EMAIL` through an email notification integration. It is the last step of `T_FINALIZE`, so it runs on failure too.
 - Snowflake **`ALERT`** objects run the time-based checks (files missing, overdue) on a schedule; the run-failed alert comes from the task's `ERROR_INTEGRATION` and from the finalizer.
-- The local demo prints the same summary to the console (`skypoints report`) instead of emailing it.
+- The local runtime prints the same summary to the console (`skypoints report`) instead of emailing it.
 
 ```sql
 CREATE NOTIFICATION INTEGRATION SKYPOINTS_EMAIL_INT TYPE = EMAIL ENABLED = TRUE
@@ -408,7 +408,7 @@ The quota, cut-off time, SLA time and volume threshold are placeholders to agree
 
 Header (from the spec, 10 fields): `Member_Name|Member_Id|Enrollment_Date|Last_Flight_Date|Tier_Code|Agent_Name|State|Country|DOB|Is_Active`
 
-Column spec (from the assignment; note the conflicts marked ⚠):
+Column spec (from the interface specification; note the conflicts marked ⚠):
 
 | Pos | Column | Len | Type | Mandatory | Key | Notes |
 |---|---|---|---|---|---|---|
@@ -441,7 +441,7 @@ Column spec (from the assignment; note the conflicts marked ⚠):
 
 ### 4.3 Excel samples (`data/sample/excel/AUS.xlsx`, `IND.xlsx`, `USA.xlsx`)
 
-Not referenced in the PDF. Treated as **extra per-country test fixtures** that exercise edge cases (A-12). They have different layouts:
+Not referenced in the interface specification. Treated as **extra per-country test fixtures** that exercise edge cases (A-12). They have different layouts:
 
 | File | Columns | Issues |
 |---|---|---|
@@ -450,7 +450,7 @@ Not referenced in the PDF. Treated as **extra per-country test fixtures** that e
 | USA | ID, Name, TierCode, EnrollmentDate, FlightDate | Dates as integers `MMDDYYYY` with leading zero lost (`1052022` = 01/05/2022) |
 | All | IDs are 1,2,3 per file (local row numbers, not member IDs); no Country column (country implied by file name) | `Mike` appears in AUS (flight 2022-08-01) and USA (flight 2021-12-30) → moved-country test case |
 
-The build should include a small **adapter** (`ingest/excel_adapter.py`) that maps these into the standard profile layout (country from filename), so they can be used as demo inputs. Excel is **not** a production input format.
+The build should include a small **adapter** (`ingest/excel_adapter.py`) that maps these into the standard profile layout (country from filename), so they can be used as sample inputs. Excel is **not** a production input format.
 
 ## 5. Data model (target DDL — Snowflake reference)
 
@@ -630,7 +630,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 
 ### FR-4 Derive Age
 - `AGE = DATEDIFF(year, DOB, FEED_DATE)` minus 1 if the birthday hasn't occurred yet in that year (completed years). NULL if DOB is NULL.
-- Reference date is the **feed business date**, not `CURRENT_DATE` (reproducible re-runs). Configurable `--as-of-date` for the demo.
+- Reference date is the **feed business date**, not `CURRENT_DATE` (reproducible re-runs). Configurable `--as-of-date` for local runs.
 - **AC:** DOB 1985-03-05, feed date 2024-03-04 → 38; feed date 2024-03-05 → 39. DOB NULL → AGE NULL.
 
 ### FR-5 Derive Stale_Member
@@ -650,7 +650,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - For members changed in this run: `DELETE` from every country table where `MEMBER_ID` in changed set and `COUNTRY_CODE` ≠ new country; `MERGE` into the new country's table.
 - Invariant: a member exists in **at most one** country table, and the country tables together equal `MEMBER_MASTER` minus members with unknown country.
 - **AC:** After the AC of FR-6, `TABLE_USA` has no 223457 and `TABLE_INDIA` has it. `SELECT member_id FROM (UNION ALL of all country tables) GROUP BY 1 HAVING COUNT(*)>1` returns 0 rows.
-- Alternative (documented, ADR-002): country tables as **views** over `MEMBER_MASTER` clustered by `COUNTRY_CODE`, which makes the invariant structural and saves storage. Default build = physical tables, because the assignment asks for tables.
+- Alternative (documented, ADR-002): country tables as **views** over `MEMBER_MASTER` clustered by `COUNTRY_CODE`, which makes the invariant structural and saves storage. Default build = physical tables, because the business asked for tables.
 
 ### FR-8 Flatten redemptions
 - Snowflake: `SELECT r.PAYLOAD:member_id::STRING, f.value:txn_id::STRING, ... FROM RAW.REDEMPTION_RAW r, LATERAL FLATTEN(input => r.PAYLOAD:redemptions) f`. DuckDB: `UNNEST`.
@@ -667,10 +667,10 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - At the end of each run print and persist: rows received / loaded / rejected per feed, rejects by rule, members moved, rows per country table.
 - **AC:** received = loaded + rejected for every file (BO-3).
 
-### FR-11 CLI for demo
+### FR-11 CLI for local runs
 - `skypoints run --members <file> --redemptions <file> --feed-date YYYYMMDD [--db path.duckdb]`
 - `skypoints report` prints the run summary and per-country counts.
-- `skypoints reset` drops the local DB (demo only).
+- `skypoints reset` drops the local DB (local runs only).
 
 ### FR-12 Load control (§3.2)
 - `SP_RUN_LOAD(mode, from_date, to_date, country_code, force_reload, dry_run)` queues a `CTL.RUN_REQUEST` and starts the DAG. Modes `INCREMENTAL` (from `CTL.FEED_WATERMARK`), `RANGE`, `FULL` (build tables + `SWAP`). `SP_RERUN(d)` = `SP_RUN_LOAD('RANGE', d, d)`.
@@ -753,7 +753,7 @@ Rules live in code as small, individually tested functions or SQL snippets regis
 | NFR-5 Security | PII protected | Role-based access per country schema; masking policy on DOB/name for non-privileged roles (documented) |
 | NFR-6 Quality | Production-grade code | Python 3.11+, type hints, `ruff` lint+format, `pytest` with ≥ 90% line coverage on `src/`, small pure functions, no hardcoded country names |
 | NFR-7 Config | No code change for a new country | Valid ISO countries are onboarded automatically; aliases and the on/off switch live in `CTL.COUNTRY_CONTROL` (`config/countries.yaml` locally) |
-| NFR-8 Local demo | Runs in < 1 min on a laptop | DuckDB file DB; `make demo` |
+| NFR-8 Local runtime | The sample run finishes in < 1 min on a laptop | DuckDB file DB; `make demo` |
 | NFR-9 Perf test | Prove the scale story locally | `scripts/generate_data.py --rows 10_000_000` and a timed run reported in README |
 | NFR-10 Cost | Storage and compute follow the data, not history | Retention per layer (§3.5), RAW purge, expiring snapshots, warehouse back to base size after every run, Resource Monitor |
 | NFR-11 Operability | An on-call engineer can see, re-run, pause and undo | `SP_RUN_LOAD` modes and dry run, country switch, `SP_ROLLBACK_RUN`, run summary email and immediate alerts (§3.2–§3.7) |
@@ -762,14 +762,14 @@ Rules live in code as small, individually tested functions or SQL snippets regis
 
 ```
 skypoints-pipeline/
-├── README.md  CLAUDE.md  pyproject.toml  Makefile
-├── docs/  BRD.md  PRD.md  QUESTIONS.md  DECISIONS.md  source/assignment.pdf
+├── README.md  pyproject.toml  Makefile
+├── docs/  BRD.md  PRD.md  QUESTIONS.md  DECISIONS.md  ARCHITECTURE.md  diagrams/
 ├── config/ countries.yaml  tiers.yaml  pipeline.yaml
 ├── sql/
 │   ├── snowflake/  00_schemas.sql 01_raw.sql 02_staging.sql 03_ctl.sql 04_core.sql 05_country.sql
 │   │               10_load_raw.sql 20_stage.sql 30_dq.sql 40_merge_master.sql 50_route_country.sql
 │   │               60_redemptions.sql 70_views.sql 90_tasks.sql 91_run_load.sql 92_notifications.sql 95_retention.sql
-│   └── duckdb/     (same names, DuckDB dialect, executed by tests and demo)
+│   └── duckdb/     (same names, DuckDB dialect, executed by tests and local runs)
 ├── src/skypoints/
 │   ├── cli.py  config.py  pipeline.py (orchestrates steps)
 │   ├── ingest/ flat_file.py  json_feed.py  excel_adapter.py
@@ -781,7 +781,7 @@ skypoints-pipeline/
 │   ├── unit/ (pure functions: date parsing, age, stale, country mapping, each DQ rule)
 │   ├── integration/ (end-to-end on DuckDB with fixtures)
 │   └── fixtures/ members_sample.txt  redemptions_sample.json  day2_moves.txt  bad_rows.txt ...
-├── data/sample/ (demo inputs incl. converted Excel samples)
+├── data/sample/ (sample inputs incl. converted Excel samples)
 └── scripts/ generate_data.py  convert_excel.py
 ```
 
@@ -789,7 +789,7 @@ skypoints-pipeline/
 
 - **Unit** (fast, no DB): date parsing incl. 7-digit DOB, age on/around birthday, stale at 90/91 days and NULL, country alias mapping, ID checks, each DQ rule true/false case.
 - **Integration** (DuckDB in-memory): sample file → expected rows per country table; two-day move scenario; re-run idempotency; JSON flatten + status update; orphan redemptions; reconciliation.
-- **Golden test**: the exact sample in the assignment → expected `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES`, `TABLE_CANADA`, `TABLE_AUSTRALIA` contents and DQ warnings (IDs `22345`, `2256`).
+- **Golden test**: the exact sample in the interface specification → expected `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES`, `TABLE_CANADA`, `TABLE_AUSTRALIA` contents and DQ warnings (IDs `22345`, `2256`).
 - **Excel fixtures**: AUS/IND/USA via adapter → `Mike` ends in AUS only (latest flight 2022-08-01); Jonnathan rejected (DQ-3); AUS Mike DOB NULL → AGE NULL.
 - **Property-style**: random valid rows never land in more than one country table; a `RANGE` over any window gives the same master as processing the days one by one (latest-wins is order independent).
 - **Operability** (DuckDB): INCREMENTAL catch-up of two days and watermark; RANGE idempotency; dry run changes nothing; duplicate file skipped; reject threshold fails the gate; new ISO country onboarded, non-ISO rejected; disabled country held then replayed; run summary status ✅/⚠/❌ and alert dedupe.
@@ -797,7 +797,7 @@ skypoints-pipeline/
 
 ## 11. Milestones (= commit plan, small incremental commits)
 
-1. Scaffold: pyproject, ruff, pytest, Makefile, CLAUDE.md, empty CLI. *(commit)*
+1. Scaffold: pyproject, ruff, pytest, Makefile, empty CLI. *(commit)*
 2. Reference config: countries + aliases, tiers; tests for mapping. *(commit)*
 3. Flat-file parser to RAW (header-driven, lineage, record types) — FR-1, DQ-11..14. *(commit per rule group)*
 4. Standardisation + typing — FR-3, DQ-1..5, DQ-10. *(commits)*
@@ -807,8 +807,8 @@ skypoints-pipeline/
 8. Country table generation + routing — FR-7, DQ-6. *(commit)*
 9. JSON ingest + flatten + redemption MERGE — FR-2, FR-8, DQ-20..24. *(commits)*
 10. Join view + run summary + reconciliation — FR-9, FR-10, DQ-25. *(commit)*
-11. Snowflake SQL deliverables mirrored from DuckDB SQL. *(commit)*
-12. CLI demo, Excel adapter, data generator, perf numbers, README polish. *(commits)*
+11. Snowflake SQL mirrored from the DuckDB SQL. *(commit)*
+12. CLI, Excel adapter, data generator, perf numbers, README polish. *(commits)*
 13. Control tables, run/step audit and file registry — FR-13, FR-14, DQ-28. *(commits)*
 14. `STG.REJECTS` + thresholds — FR-15, DQ-29. *(commit)*
 15. Load modes, watermark and dry run — FR-12. *(commits)*

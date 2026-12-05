@@ -8,7 +8,7 @@
 
 | File | Open / edit with | Best for |
 |---|---|---|
-| [diagrams/architecture.drawio](diagrams/architecture.drawio) | [app.diagrams.net](https://app.diagrams.net) (File > Open from device), or the draw.io VS Code extension | Drag boxes, recolour, export PNG/PDF for the interview |
+| [diagrams/architecture.drawio](diagrams/architecture.drawio) | [app.diagrams.net](https://app.diagrams.net) (File > Open from device), or the draw.io VS Code extension | Drag boxes, recolour, export PNG/PDF for slides or wiki pages |
 | [diagrams/architecture.mmd](diagrams/architecture.mmd) (same as the block below) | [mermaid.live](https://mermaid.live), GitHub, VS Code preview | Text edits that diff nicely in git |
 | [diagrams/architecture.svg](diagrams/architecture.svg) | Any browser | Quick viewing |
 
@@ -114,7 +114,7 @@ flowchart LR
 
 | # | Layer | What happens | Why this way |
 |---|---|---|---|
-| 1 | Source | Source system drops the daily member file (`\|H\|`/`\|D\|` pipe-delimited) and the redemption JSON | Given by the assignment |
+| 1 | Source | Source system drops the daily member file (`\|H\|`/`\|D\|` pipe-delimited) and the redemption JSON | Defined by the interface specification |
 | 2 | Landing | The Source System drops both feeds into **Azure Blob Storage (ADLS Gen2)** under `/members/feed_date=YYYYMMDD/` and `/redemptions/feed_date=YYYYMMDD/`. Snowflake reads them through an **external stage** backed by a **storage integration** (no keys in SQL; Snowflake account in the same Azure region). A **Snowflake Tasks** DAG, started by a daily CRON root task, runs `SP_RUN_LOAD`'s request (or the daily `INCREMENTAL` one): a **batch `COPY INTO`** of only the run's `feed_date` folders, after registering each file in `CTL.FILE_REGISTRY` (DuckDB locally). Loaded files move to `processed/`, which is the long-term archive of RAW | The feeds are daily, so a scheduled batch is simpler, cheaper and easier to reconcile than continuous ingestion. COPY INTO loads many compressed files in parallel and skips files it already loaded. **Snowpipe auto-ingest is the fallback** if files turn out to arrive continuously (ADR-003) |
 | 3 | RAW | Stored exactly as received: member columns as VARCHAR, JSON as VARIANT, plus file name, line number, run id. **Transient**, 1 day of Time Travel, rows purged after `RAW_KEEP_DAYS` | One bad value never fails a big load; every row is traceable and replayable |
 | 4 | STAGING | Standardise (trim, `NULL` text, date formats, `AU`→`AUS`, `PHIL`→`PHL`), derive `Age` and `Stale_Member` as of the feed date, flatten redemptions, run DQ checks | Bad rows go to `STG.REJECTS` with a reason code instead of failing the load; reject % is checked against soft/hard limits. Rows of a **disabled country** are held, not lost |
@@ -125,11 +125,11 @@ flowchart LR
 
 ## Points you may want to change
 
-- **Country tables as physical tables vs views** over `MEMBER_MASTER` (PRD FR-7, ADR-002). Views make "one country per member" automatic and save storage; tables match the assignment wording.
+- **Country tables as physical tables vs views** over `MEMBER_MASTER` (PRD FR-7, ADR-002). Views make "one country per member" automatic and save storage; tables match what the business asked for.
 - **Landing is decided:** Azure Blob Storage + Snowflake external stage ([DECISIONS.md](DECISIONS.md) ADR-004). Loaded files move to `/processed/` (or `/archive/`) and lifecycle rules tier them to cool storage, then delete them after the retention period. Moving to AWS S3 or GCS would only change the stage definition.
-- **Ingestion mode** is decided: daily batch `COPY INTO`, triggered by the Snowflake Tasks DAG. Switch to **Snowpipe** only if the interviewer says files arrive throughout the day and need to be loaded within minutes ([DECISIONS.md](DECISIONS.md) ADR-003). Everything after RAW stays the same.
+- **Ingestion mode** is decided: daily batch `COPY INTO`, triggered by the Snowflake Tasks DAG. Switch to **Snowpipe** only if the Source System starts sending files throughout the day and need to be loaded within minutes ([DECISIONS.md](DECISIONS.md) ADR-003). Everything after RAW stays the same.
 - **Orchestration is decided:** Snowflake Tasks ([DECISIONS.md](DECISIONS.md) ADR-005), detailed below. Airflow or Azure Data Factory would only be needed if the pipeline had to coordinate systems outside Snowflake.
-- **History of moves**: the diagram keeps only the current country (plus `PREVIOUS_COUNTRY_CODE`). If the interviewer wants full history, add an SCD Type 2 table next to `MEMBER_MASTER`.
+- **History of moves**: the diagram keeps only the current country (plus `PREVIOUS_COUNTRY_CODE`). If the business needs full history, add an SCD Type 2 table next to `MEMBER_MASTER`.
 - **Unknown countries**: non-ISO codes go to `STG.REJECTS`; valid ISO codes are onboarded automatically (ADR-008). Set `AUTO_ENABLE_NEW_COUNTRY = FALSE` to create new countries disabled until approved.
 - **Retention windows** (ADR-009): RAW/STG 1 day (transient), CORE 7, country tables 4. Shorter means cheaper; the country-table window needs permanent tables because transient ones are capped at 1 day.
 
