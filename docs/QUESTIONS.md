@@ -14,7 +14,7 @@
 | A-3 | **DOB is `MMDDYYYY`**, while other dates are `YYYYMMDD`. A 7-digit DOB has lost its leading zero. | Sample `03051985` with US-style dates in USA.xlsx (`6152022` = 06/15/2022). | If `DDMMYYYY`, ages shift for many members; format is a config value. |
 | A-4 | **Post Code is optional and may be absent** from the file. Columns are mapped by header name. | Spec lists it (pos 9) but the header and every sample row omit it. | None; header-driven parsing handles both. |
 | A-5 | **Post Code stored as VARCHAR**, not INT. | INT drops leading zeros (US `02134`), can't hold Canada `M5V 3L9` or UK codes; India has 6 digits but spec says length 5. | None functionally; safer superset. |
-| A-6 | **Country is required for routing**, though spec marks it not mandatory. Missing or unknown → quarantine (REJECTS), not a country table. | A member can't be routed without it. | Could instead route to a `TABLE_UNKNOWN`; one config flag. |
+| A-6 | **Country is required for routing**, though spec marks it not mandatory. Missing or non-ISO → quarantine (`STG.REJECTS`), not a country table. A valid ISO code not yet configured is onboarded automatically (A-20). | A member can't be routed without it. | Could instead route to a `TABLE_UNKNOWN`; one config flag. |
 | A-7 | Country codes are normalised to **ISO-3166 alpha-3** via an alias list (`AU`→`AUS`, `PHIL`→`PHL`). | Sample mixes ISO-3, ISO-2 and non-standard codes. | Table names stay the same; only the mapping list changes. |
 | A-8 | **Age and Stale are computed against the feed business date** (from the file name), not today's clock. | Re-running an old file must give the same answer. | Use `CURRENT_DATE` instead: one parameter. |
 | A-9 | **Null Last Flight Date ⇒ Stale_Member = 'Y'**. | A member who has never flown is not active. | Could be NULL or 'N'; one rule. |
@@ -28,6 +28,11 @@
 | A-17 | Member names are stored as received (no case/title normalisation), only trimmed. | Avoid corrupting names like `McDonald`, `de la Cruz`. | — |
 | A-18 | **Ingestion is a daily batch `COPY INTO`** run by a Snowflake Tasks DAG (daily CRON root task) once the day's files are complete. Snowpipe is the fallback. | The assignment says "two feeds every day"; the `HHMMSSTT` in the file name is the only hint of several files a day, which batch COPY handles too. | If files arrive continuously and must be loaded within minutes, switch landing to Snowpipe auto-ingest (ADR-003). Nothing after RAW changes. |
 | A-19 | **Files land in Azure Blob Storage (ADLS Gen2)**, in a container partitioned by feed and `feed_date`; Snowflake (same Azure region) reads them via a storage integration + external stage. | The assignment never says where the files are or which cloud is used. Azure Blob is a common enterprise choice and integrates natively with Snowflake. | If the company is on AWS or GCP, only the stage/integration definition changes (S3 or GCS URL). |
+| A-20 | A country code that is a **valid ISO-3166 code but not configured** is a new country: its table is created and registered in `CTL.COUNTRY_CONTROL` automatically (ADR-008). Non-ISO codes are rejected. | New markets should not need a deployment; the ISO check stops typos from creating tables. | If the business wants to approve each new country, set `AUTO_ENABLE_NEW_COUNTRY = FALSE`: the table is created disabled and its rows are held. |
+| A-21 | Snowflake **Enterprise** edition (Time Travel above 1 day for CORE 7 days, COUNTRY 4 days). | Retention design in ADR-009. | On Standard edition every table gets at most 1 day; rollback relies on snapshots. |
+| A-22 | The source can put a **record count in the `H` header** (or send a trailer / manifest), so each file is reconciled against it. | The spec's header has column names only (G-19). | Until then `EXPECTED_ROWS` is NULL and reconciliation is received = loaded + rejected + held. |
+| A-23 | **Disabling a country holds its rows** in STG and replays them on re-enable; it does not discard them. | Pausing should not lose data. | If the business wants them dropped, the held rows are rejected with reason `COUNTRY_DISABLED` instead. |
+| A-24 | Notification thresholds are **placeholders**: files cut-off 03:00, run SLA 06:00 (country local time to agree), volume ±30% vs 7-day average, monthly credit quota with notices at 80% and 100%. | Need operations input. | Values in `CTL.PIPELINE_CONFIG`, no code change. |
 
 ## 2. Gray areas (ambiguous, vague or contradictory in the document)
 
@@ -104,6 +109,12 @@
 16. Q-16: What is the **SLA** (by what time must country tables be ready)? Do files arrive once a day, or **throughout the day**? Any near-real-time need? (Decides batch `COPY INTO` vs Snowpipe, A-18)
 17. Q-16b: **Where do the files land, and which cloud is the company on** (Azure, AWS, GCP)? Is Snowflake in the same region? (A-19)
 18. Q-17: Is there a **data retention**/GDPR delete requirement for member PII?
+
+**Operations (from the operability design, ADR-006 to ADR-011):**
+- Q-21: Can the source add a **record count** to the `H` header, a trailer, or a manifest file per delivery? (A-22, DQ-12)
+- Q-22: Who receives the **run summary email** and the immediate alerts, what is the **files cut-off** and the **SLA** for country tables, and what monthly **credit budget** should the Resource Monitor watch? (A-24)
+- Q-23: Which Snowflake **edition** is used (Enterprise for Time Travel > 1 day)? Is 7 days on CORE and 4 days on country tables acceptable, or is there an audit requirement for longer? (A-21)
+- Q-24: Should new countries be **enabled automatically**, or created disabled until someone approves them? While a country is disabled, should its rows be **held** or dropped? (A-20, A-23)
 
 **Nice-to-ask (demo scope):**
 18. Q-18: Is a local engine (DuckDB) acceptable for the live demo with Snowflake SQL provided alongside, or do you expect a live Snowflake trial account?

@@ -11,8 +11,9 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program (Incubyte Data
 | [BRD.md](docs/BRD.md) | Why: business problem, objectives, rules, scope |
 | [PRD.md](docs/PRD.md) | What and how: architecture, data model, requirements with acceptance criteria, DQ rules, milestones |
 | [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, questions for the interviewer |
-| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks) |
+| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications) |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed architecture diagram (SVG, editable draw.io and Mermaid) |
+| [docs/CLAUDE.md](docs/CLAUDE.md) | Rules for AI-assisted, test-first build |
 | [docs/diagrams/](docs/diagrams/) | Architecture diagram sources (draw.io, Mermaid, SVG) |
 
 ## Architecture at a glance
@@ -23,10 +24,13 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program (Incubyte Data
 ```
  members_YYYYMMDD_*.txt ─┐                                         ┌─► COUNTRY.TABLE_INDIA
                          ├─► RAW ─► STAGING ─► DQ gate ─► CORE ────┼─► COUNTRY.TABLE_USA
- redemptions_*.json ─────┘   (as-is) (typed,   │         MEMBER_   └─► ... (one per REF.COUNTRY row)
-                                      Age,     ▼         MASTER
-                                      Stale)  REJECTS    (latest    CORE.REDEMPTION ─► VW_MEMBER_REDEMPTIONS
-                                              + AUDIT     wins)      (flattened, deduped)
+ redemptions_*.json ─────┘   (as-is) (typed,   │         MEMBER_   └─► ... (one per CTL.COUNTRY_CONTROL row,
+                                      Age,     ▼         MASTER          enabled countries only)
+                                      Stale)  STG.REJECTS (latest   CORE.REDEMPTION ─► VW_MEMBER_REDEMPTIONS
+                                                          wins)      (flattened, deduped)
+
+ CTL: run requests + watermark, PIPELINE_RUN, STEP_LOG, FILE_REGISTRY, COUNTRY_CONTROL, DQ thresholds, alerts
+      → one run summary email per run, immediate alerts for failures / missing files / overdue / cost
 ```
 
 Key design choices (details in PRD §2–§3):
@@ -35,18 +39,20 @@ Key design choices (details in PRD §2–§3):
 - **Snowflake for production, DuckDB locally**: same logic, two dialects. Tests and the live demo run on a laptop with no cloud account.
 - **RAW stores everything as strings**: one bad value never fails a billion-row load; bad rows are rejected later with a reason.
 - **Member master + country tables**: one row per member in `CORE.MEMBER_MASTER`, then routed. A member can never be in two country tables.
-- **Incremental and idempotent**: file checksums in `AUDIT.LOAD_LOG`, MERGE everywhere, `as_of` = feed business date.
-- **Config-driven countries**: add a country (and its aliases like `AU`, `PHIL`) in `config/countries.yaml`; its table is created on the next run.
+- **Incremental and idempotent**: file checksums in `CTL.FILE_REGISTRY`, MERGE everywhere, `as_of` = feed business date.
+- **Operable**: one entry point `SP_RUN_LOAD` (INCREMENTAL / RANGE / FULL, dry run), run and step audit, rejects with thresholds, a per-country on/off switch, zero-copy snapshots with one-call rollback, and one run summary email per run plus immediate alerts for urgent events.
+- **Config-driven countries**: a new valid ISO country gets its table created and registered in `CTL.COUNTRY_CONTROL` automatically; aliases like `AU`, `PHIL` and the on/off switch live there too.
 
 ## Scaling to billions of rows/day (production)
 
 1. Source drops compressed, split files (100–250 MB each) into **Azure Blob Storage (ADLS Gen2)** under `/members/feed_date=YYYYMMDD/` and `/redemptions/feed_date=YYYYMMDD/`. Snowflake reads them through an **external stage** with a **storage integration** (no keys in SQL) ([DECISIONS.md](docs/DECISIONS.md) ADR-004).
 2. A **Snowflake Tasks** DAG (daily CRON root task) runs one **batch `COPY INTO`** per `feed_date`, which loads all of the day's files in parallel into RAW; already-loaded files are skipped. **Snowpipe** auto-ingest is the fallback if files ever arrive continuously ([DECISIONS.md](docs/DECISIONS.md) ADR-003).
-3. Staging, DQ and MERGE run as set-based SQL on a right-sized warehouse (scale up for the daily batch, suspend after).
-4. Tables are **clustered** by `FEED_DATE` (RAW/STG) and `COUNTRY_CODE` (master) so each step prunes to the day's data.
-5. MERGE only touches members whose `RECORD_HASH` changed, so cost follows daily change volume, not history.
-6. JSON lands as `VARIANT` and is flattened with `LATERAL FLATTEN`; no pre-parsing service needed.
-7. Orchestrated by a **Snowflake Tasks DAG**, one run per `feed_date`: COPY tasks in parallel → stage → DQ gate → CORE → country tables, plus a finalizer task that always closes the run and alerts on failure. A failed DQ gate stops every downstream task. Re-run a date with `CALL SP_RERUN('YYYYMMDD')`; resume a failed run with `EXECUTE TASK T_ROOT_DAILY RETRY LAST` ([ARCHITECTURE.md](docs/ARCHITECTURE.md#orchestration-snowflake-tasks-dag)).
+3. Staging, DQ and MERGE run as set-based SQL on a dedicated warehouse, resized up for RANGE/FULL runs and back down after (suspends when idle).
+4. Every step reads only the run's `feed_date` partitions; large tables are **clustered** on `(COUNTRY_CODE, FEED_DATE)`.
+5. **Retention follows recoverability**: RAW and STG are transient with 1 day of Time Travel (RAW reloads from the files in the stage), CORE keeps 7 days and country tables 4, and a zero-copy snapshot is taken before every big reload.
+6. MERGE only touches members whose `RECORD_HASH` changed, so cost follows daily change volume, not history.
+7. JSON lands as `VARIANT` and is flattened with `LATERAL FLATTEN`; no pre-parsing service needed.
+8. Orchestrated by a **Snowflake Tasks DAG**, one run per `feed_date`: COPY tasks in parallel → stage → DQ gate → CORE → country tables, plus a finalizer task that always closes the run and alerts on failure. A failed DQ gate stops every downstream task. Re-run or backfill with `CALL SP_RUN_LOAD('RANGE', from, to)` (or `SP_RERUN('YYYYMMDD')`), preview with `dry_run => TRUE`; resume a failed run with `EXECUTE TASK T_ROOT_DAILY RETRY LAST` ([ARCHITECTURE.md](docs/ARCHITECTURE.md#orchestration-snowflake-tasks-dag)).
 
 ## Quick start *(after build)*
 
@@ -68,11 +74,12 @@ uv run skypoints report     # loaded/rejected counts, rejects by rule, members p
 1. `make reset demo` on the assignment sample → show `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES` (from `PHIL`), `TABLE_CANADA`, `TABLE_AUSTRALIA` (from `AU`), with `AGE` and `STALE_MEMBER`.
 2. Show DQ warnings for IDs `22345` and `2256`, and the reconciliation summary.
 3. Load a day-2 file where member `223457` moves USA → IND. Show it left `TABLE_USA` and appears in `TABLE_INDIA` with `PREVIOUS_COUNTRY_CODE = USA`.
-4. Re-run day 2: nothing changes (idempotent, file `SKIPPED`).
-5. Load the redemption feed twice (PENDING → COMPLETED). Query `VW_MEMBER_REDEMPTIONS`.
-6. Load the Excel samples via the adapter: `Mike` ends up only in Australia; `Jonnathan` is rejected for an invalid enrollment date.
-7. Run `scripts/generate_data.py --rows 10_000_000` and show the timed run.
-8. Walk through `sql/snowflake/` as the production version.
+4. Re-run day 2: nothing changes (idempotent, file marked `DUPLICATE` in the file registry).
+5. Disable `PHL`, load a PHL row (held), re-enable and watch it publish; `skypoints report` shows the run summary with ⚠ and the disabled-country reminder.
+6. Load the redemption feed twice (PENDING → COMPLETED). Query `VW_MEMBER_REDEMPTIONS`.
+7. Load the Excel samples via the adapter: `Mike` ends up only in Australia; `Jonnathan` is rejected for an invalid enrollment date.
+8. Run `scripts/generate_data.py --rows 10_000_000` and show the timed run.
+9. Walk through `sql/snowflake/` as the production version.
 
 ## Project layout
 

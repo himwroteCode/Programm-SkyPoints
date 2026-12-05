@@ -5,62 +5,68 @@ flowchart LR
     end
 
     subgraph landingLayer ["2. Landing - Azure and Snowflake"]
-        blob[("Azure Blob Storage ADLS Gen2 - /members/ and /redemptions/ by feed_date")]
+        blob[("Azure Blob Storage ADLS Gen2 - by feed_date - processed files are the RAW archive: hot, cool, archive tier")]
         stage[["Snowflake external stage via storage integration - no keys in SQL"]]
-        loader[["Batch COPY INTO per feed_date - DuckDB locally"]]
-        scheduler(["Snowflake Tasks DAG - root CRON task - one run per feed_date"])
+        loader[["SP_RUN_LOAD - INCREMENTAL, RANGE or FULL, dry run - COPY INTO only the run's feed_date folders"]]
+        scheduler(["Snowflake Tasks DAG - CRON root - resizes warehouse per mode"])
     end
 
-    subgraph rawLayer ["3. RAW - stored as received"]
+    subgraph rawLayer ["3. RAW - transient, Time Travel 1 day"]
         rawMember[("RAW.MEMBER_PROFILE_RAW - all VARCHAR plus lineage")]
         rawRedemption[("RAW.REDEMPTION_RAW - VARIANT payload")]
     end
 
-    subgraph stagingLayer ["4. STAGING - typed and standardised"]
+    subgraph stagingLayer ["4. STAGING - transient, typed and standardised"]
         standardise[["Standardise - trim, NULLs, dates, country aliases"]]
-        derive[["Derive Age and Stale_Member as of feed_date"]]
+        derive[["Derive Age and Stale_Member - HELD if country disabled"]]
         flatten[["Flatten redemptions with LATERAL FLATTEN"]]
-        dqGate{"Data quality checks DQ-1 to DQ-26"}
-        stgMember[("STG.MEMBER_PROFILE")]
+        dqGate{"DQ gate DQ-1 to DQ-30 - reject thresholds - PUBLISH or DRY_RUN"}
+        stgMember[("STG.MEMBER_PROFILE - clustered COUNTRY_CODE, FEED_DATE")]
         stgRedemption[("STG.REDEMPTION")]
     end
 
-    subgraph coreLayer ["5. CORE"]
-        latestWins[["Latest record wins - MERGE by Member ID"]]
-        master[("CORE.MEMBER_MASTER - one row per member")]
+    subgraph coreLayer ["5. CORE - Time Travel 7 days"]
+        latestWins[["Latest record wins - MERGE by Member ID - onboard new ISO countries"]]
+        master[("CORE.MEMBER_MASTER - one row per member - clustered COUNTRY_CODE, FEED_DATE")]
         redemptionMerge[["Dedup by txn_id - latest status wins"]]
         coreRedemption[("CORE.REDEMPTION")]
+        snapshot[("SNAP zero-copy clones before FULL or RANGE - rollback by SWAP")]
     end
 
-    subgraph countryLayer ["6. Country tables - generated from REF.COUNTRY"]
-        router[["Route by COUNTRY_CODE and remove from old country"]]
+    subgraph countryLayer ["6. Country tables - Time Travel 4 days"]
+        router[["Route enabled countries - remove from old country"]]
         tIndia[("TABLE_INDIA")]
         tUsa[("TABLE_USA")]
         tAus[("TABLE_AUSTRALIA")]
-        tOther[("TABLE_xxx - one per country")]
+        tOther[("TABLE_xxx - auto-created for a new ISO country")]
     end
 
     subgraph consumeLayer ["7. Consumption"]
         joinView[("VW_MEMBER_REDEMPTIONS - redemptions joined to member master")]
     end
 
-    subgraph controlLayer ["Control and quality"]
-        refData[("REF.COUNTRY and REF.TIER - aliases AU to AUS, PHIL to PHL")]
-        rejects[("REJECTS tables - row, rule, reason")]
-        audit[("AUDIT.LOAD_LOG and DQ_RESULTS - checksums and counts")]
+    subgraph controlLayer ["Control, quality and notifications - CTL schema"]
+        runControl[("CTL.RUN_REQUEST and FEED_WATERMARK - mode, range, who")]
+        fileRegistry[("CTL.FILE_REGISTRY - checksum, H header count, status")]
+        refData[("REF.ISO_COUNTRY and REF.TIER")]
+        rejects[("STG.REJECTS - reason code - CTL.DQ_THRESHOLD")]
+        runAudit[("CTL.PIPELINE_RUN and STEP_LOG - rows per step")]
+        notify(["Run summary email every run - immediate alerts: failed, files missing, overdue, cost"])
+        countryControl[("CTL.COUNTRY_CONTROL - tables, aliases, on-off switch")]
     end
 
     memberFile -->|"Drops daily"| blob
     redemptionFeed -->|"Drops daily"| blob
     blob -->|"Read via"| stage
     stage --> loader
-    scheduler -.->|"Triggers daily"| loader
+    scheduler -.->|"Triggers"| loader
+    runControl -.->|"Mode and range"| scheduler
     loader -->|"Loads"| rawMember
     loader -->|"Loads"| rawRedemption
-    loader -.->|"Skips loaded files"| audit
+    loader -.->|"Register, skip duplicates"| fileRegistry
 
     rawMember --> standardise
-    refData -.->|"Lookup"| standardise
+    refData -.->|"ISO lookup"| standardise
     standardise --> derive
     derive --> dqGate
     rawRedemption --> flatten
@@ -68,16 +74,20 @@ flowchart LR
     dqGate -->|"Valid members"| stgMember
     dqGate -->|"Valid txns"| stgRedemption
     dqGate -.->|"Invalid"| rejects
-    dqGate -.->|"Counts"| audit
+    dqGate -.->|"Counts"| runAudit
 
     stgMember --> latestWins
+    countryControl -.->|"Hold disabled, onboard new"| latestWins
     latestWins --> master
     stgRedemption --> redemptionMerge
     redemptionMerge --> coreRedemption
+    master -.->|"Clone before reload"| snapshot
 
     master --> router
-    refData -.->|"Table list"| router
+    countryControl -.->|"Enabled tables"| router
     router --> tIndia & tUsa & tAus & tOther
 
     master --> joinView
     coreRedemption -->|"Join on Member ID"| joinView
+
+    runAudit -.->|"Finalizer builds summary"| notify

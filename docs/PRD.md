@@ -30,7 +30,8 @@ Build an **ELT pipeline** that ingests two daily feeds (pipe-delimited member pr
 
 - SQL is the primary transformation language (set-based, scales on the warehouse). Python orchestrates, parses config, runs validations and the CLI.
 - Snowflake DDL/DML lives in `sql/snowflake/` as a deliverable. DuckDB equivalents in `sql/duckdb/` are what tests execute. Keep the two dialects as close as possible and note differences in comments.
-- Medallion-style layers: `RAW` (landing, as received) → `STAGING` (typed, standardised, derived, validated) → `CORE` (member master, latest-wins) → `COUNTRY` tables, plus `REJECTS` and `AUDIT`.
+- Medallion-style layers: `RAW` (landing, as received) → `STAGING` (typed, standardised, derived, validated) → `CORE` (member master, latest-wins) → `COUNTRY` tables, plus `STG.REJECTS` (quarantine) and the `CTL` schema (run control, audit, file registry, country control; §5.3).
+- **Operability is part of the design, not an afterthought** (§3.2–§3.7): one entry point `SP_RUN_LOAD` with `INCREMENTAL` / `FULL` / `RANGE` modes and a dry run, run and step audit tables, a file registry, a rejects table with thresholds, a country control table with auto-onboarding and an on/off switch per country, warehouse sizing per mode, short Time Travel retention and zero-copy snapshots before big reloads and one run summary email per run plus immediate alerts for urgent events (ADR-006 to ADR-011).
 
 Why not Spark: the assignment names Snowflake; Snowflake scales compute elastically and does the heavy lifting in SQL. Spark is mentioned in the README as an alternative for pre-processing if files ever arrive in a shape Snowflake can't COPY. (ADR-001 in `docs/DECISIONS.md`.)
 
@@ -42,8 +43,10 @@ Why not Spark: the assignment names Snowflake; Snowflake scales compute elastica
 skypoints-landing (container)
 ├── members/feed_date=YYYYMMDD/members_YYYYMMDD_HHMMSSTT.txt.gz
 ├── redemptions/feed_date=YYYYMMDD/redemptions_YYYYMMDD_HHMMSSTT.json.gz
-└── processed/<feed>/feed_date=YYYYMMDD/   (moved after a successful run; lifecycle → cool tier → delete)
+└── processed/<feed>/feed_date=YYYYMMDD/   (moved after a successful run; lifecycle: hot → cool → archive → delete)
 ```
+
+The files in `processed/` are the long-term archive of RAW (§3.5): RAW table rows are purged after `RAW_KEEP_DAYS`, and any older `feed_date` is reloaded from these files (`SP_RUN_LOAD` mode `RANGE`/`FULL`).
 
 Snowflake access, no secrets in SQL:
 
@@ -72,22 +75,26 @@ The storage integration's service principal gets the *Storage Blob Data Reader* 
             │      Snowflake Tasks root (CRON) → batch COPY INTO per feed_date (prod) | DuckDB read_csv/read_json (local)
             │      (fallback: Snowpipe auto-ingest, ADR-003)
             ▼
- [2] RAW layer      RAW.MEMBER_PROFILE_RAW (all VARCHAR + lineage)
-                    RAW.REDEMPTION_RAW     (VARIANT + lineage)
-            │      file-level audit: AUDIT.LOAD_LOG (skip already-loaded files → idempotent)
+ [2] RAW layer      RAW.MEMBER_PROFILE_RAW (all VARCHAR + lineage)       TRANSIENT, Time Travel 1 day,
+                    RAW.REDEMPTION_RAW     (VARIANT + lineage)             rows purged after RAW_KEEP_DAYS
+            │      file manifest: CTL.FILE_REGISTRY (checksum, header count, status → no double loads)
             ▼
- [3] STAGING        STG.MEMBER_PROFILE  (typed, standardised, Age, Stale_Member, dq flags)
+ [3] STAGING        STG.MEMBER_PROFILE  (typed, standardised, Age, Stale_Member, dq flags, PUBLISH_STATUS)
                     STG.REDEMPTION      (flattened: 1 row per txn)
-            │      validations → REJECTS.MEMBER_PROFILE_REJECTS / REJECTS.REDEMPTION_REJECTS
-            │                    AUDIT.DQ_RESULTS (per-rule counts per run)
+            │      validations → STG.REJECTS (one table, reason code = DQ rule id)
+            │                    CTL.DQ_RESULTS (per-rule counts per run) → reject thresholds (CTL.DQ_THRESHOLD)
             ▼
- [4] CORE           CORE.MEMBER_MASTER  (one row per member, latest wins, MERGE incremental)
-                    CORE.REDEMPTION     (dedup by txn_id, latest status wins, MERGE)
-            ▼
- [5] COUNTRY        COUNTRY.TABLE_INDIA, COUNTRY.TABLE_USA, ...  (generated from REF.COUNTRY)
-                    + COUNTRY.TABLE_UNKNOWN is NOT created; unknown countries go to REJECTS (quarantine)
+ [4] CORE           CORE.MEMBER_MASTER  (one row per member, latest wins, MERGE incremental)   Time Travel 4–7 days
+                    CORE.REDEMPTION     (dedup by txn_id, latest status wins, MERGE)            zero-copy snapshot
+            ▼                                                                                   before FULL/RANGE
+ [5] COUNTRY        COUNTRY.TABLE_INDIA, COUNTRY.TABLE_USA, ...  (registered in CTL.COUNTRY_CONTROL)
+                    new valid ISO country → table auto-created + registered; disabled country → rows HELD
+                    unknown / non-ISO codes go to STG.REJECTS (quarantine); no TABLE_UNKNOWN
             ▼
  [6] Consumption    VW_MEMBER_REDEMPTIONS (redemptions ⨝ member master)
+
+ Control (CTL)      RUN_REQUEST, FEED_WATERMARK, PIPELINE_RUN, STEP_LOG, FILE_REGISTRY, COUNTRY_CONTROL,
+                    DQ_RESULTS, DQ_THRESHOLD, PIPELINE_CONFIG, SNAPSHOT_REGISTRY
 ```
 
 Orchestration (production): **Snowflake Tasks** (ADR-005), one run per `feed_date`. Locally, the Python CLI runs the same steps in order.
@@ -96,15 +103,15 @@ Orchestration (production): **Snowflake Tasks** (ADR-005), one run per `feed_dat
 
 ```mermaid
 flowchart LR
-    root(["T_ROOT_DAILY - CRON 02:00 UTC - resolve feed_date, check files complete, open run"])
-    loadMembers["T_LOAD_MEMBERS - COPY INTO RAW.MEMBER_PROFILE_RAW"]
-    loadRedemptions["T_LOAD_REDEMPTIONS - COPY INTO RAW.REDEMPTION_RAW"]
-    stageTask["T_STAGE - standardise, derive Age and Stale, flatten JSON"]
-    dqTask{"T_DQ_GATE - rejects, DQ_RESULTS, reconciliation - fails the run if broken"}
-    coreMembers["T_MERGE_MEMBER_MASTER - latest record wins"]
-    coreRedemptions["T_MERGE_REDEMPTIONS - dedup by txn_id"]
-    routeTask["T_ROUTE_COUNTRY - country tables"]
-    finalTask(["T_FINALIZE - always runs - close run, move files to processed, alert on failure"])
+    root(["T_ROOT_DAILY - CRON 02:00 UTC - SP_START_RUN: take next CTL.RUN_REQUEST or INCREMENTAL, open CTL.PIPELINE_RUN, size warehouse, snapshot if FULL or RANGE"])
+    loadMembers["T_LOAD_MEMBERS - register files in CTL.FILE_REGISTRY, COPY INTO RAW per feed_date folder"]
+    loadRedemptions["T_LOAD_REDEMPTIONS - register files, COPY INTO RAW per feed_date folder"]
+    stageTask["T_STAGE - standardise, derive Age and Stale, flatten JSON, mark HELD for disabled countries"]
+    dqTask{"T_DQ_GATE - STG.REJECTS, DQ_RESULTS, thresholds, reconciliation - returns PUBLISH or DRY_RUN, fails the run if broken"}
+    coreMembers["T_MERGE_MEMBER_MASTER - WHEN gate = PUBLISH - onboard new countries, latest record wins"]
+    coreRedemptions["T_MERGE_REDEMPTIONS - WHEN gate = PUBLISH - dedup by txn_id"]
+    routeTask["T_ROUTE_COUNTRY - enabled country tables only"]
+    finalTask(["T_FINALIZE - always runs - close run, advance watermark, size warehouse down, move files, purge RAW, drop old snapshots, send run summary email"])
 
     root --> loadMembers & loadRedemptions
     loadMembers & loadRedemptions --> stageTask
@@ -118,26 +125,277 @@ flowchart LR
 **How a run works**
 
 1. `T_ROOT_DAILY` runs on a CRON schedule (`USING CRON 0 2 * * * UTC`, time to be agreed with the Source System). It calls `SP_START_RUN()`, which:
-   - picks the `feed_date`: an override row in `AUDIT.RUN_CONTROL` if one exists (re-runs and backfills), otherwise yesterday's date;
-   - checks the day's files are complete in `@RAW.LANDING` (control/`_SUCCESS` file or expected count; see Q-14);
-   - writes a new `LOAD_ID` with status `STARTED` to `AUDIT.RUN_CONTROL` and passes `feed_date` + `LOAD_ID` to the children with `SYSTEM$SET_RETURN_VALUE`. Child procedures read the open run from `AUDIT.RUN_CONTROL`.
-   - If files are not complete, it ends without starting children and the next schedule (or a retry) picks the date up.
-2. The two COPY tasks run **in parallel**, each reading only `.../feed_date=YYYYMMDD/`.
-3. Every child task calls one stored procedure (`CALL SP_STAGE(:load_id)`, ...), so the SQL lives in versioned files, not inside task definitions.
-4. `T_DQ_GATE` raises an error when a blocking rule fails (DQ-6, DQ-25 or a FAIL_FILE rule). Snowflake then **does not run any downstream task**, so nothing bad is published to CORE or the country tables.
-5. `T_FINALIZE` is a **finalizer task** (`FINALIZE = T_ROOT_DAILY`): it always runs, success or failure. It closes the run in `AUDIT.RUN_CONTROL`, moves loaded files to `processed/` on success, and the root's `ERROR_INTEGRATION` (Azure Event Grid notification integration) sends failure alerts.
-6. Root task settings: `TASK_AUTO_RETRY_ATTEMPTS = 2`, `SUSPEND_TASK_AFTER_NUM_FAILURES = 3`, `ALLOW_OVERLAPPING_EXECUTION = FALSE` (one run at a time). Tasks run on a dedicated warehouse `WH_PIPELINE` sized for the batch (auto-suspend after the run); serverless tasks are an option.
+   - takes the oldest `QUEUED` row from `CTL.RUN_REQUEST` (written by `SP_RUN_LOAD`, §3.2). If there is none, it builds an `INCREMENTAL` request: every complete `feed_date` after `CTL.FEED_WATERMARK`;
+   - checks each day's files are complete in `@RAW.LANDING` (control/`_SUCCESS` file or expected count; see Q-14) and refreshes the stage directory for that path only;
+   - opens a `CTL.PIPELINE_RUN` row (`RUN_ID`, mode, date range, country filter, dry-run flag, who requested it, task graph run id) with status `RUNNING`;
+   - resizes `WH_PIPELINE` for the mode (§3.6) and, for `FULL` and `RANGE` (not dry runs), takes a zero-copy snapshot of CORE and the country tables (§3.5);
+   - passes `RUN_ID` to the children with `SYSTEM$SET_RETURN_VALUE`. Child procedures read the run's parameters from `CTL.PIPELINE_RUN`.
+   - If no date is ready, it ends without starting children and the next schedule (or a retry) picks the date up.
+2. The two COPY tasks run **in parallel**. Each reads only the run's `.../feed_date=YYYYMMDD/` folders, after registering every file in `CTL.FILE_REGISTRY` and skipping duplicates (FR-14).
+3. Every child task calls one stored procedure (`CALL SP_STAGE(:run_id)`, ...), so the SQL lives in versioned files, not inside task definitions. Each procedure writes one `CTL.STEP_LOG` row per step (FR-13).
+4. `T_DQ_GATE` raises an error when a blocking rule fails (DQ-6, DQ-25, DQ-29 reject threshold, or a FAIL_FILE rule). Snowflake then **does not run any downstream task**, so nothing bad is published. On success it returns `PUBLISH`, or `DRY_RUN` for a dry run. The publish tasks have `WHEN SYSTEM$GET_PREDECESSOR_RETURN_VALUE('T_DQ_GATE') = 'PUBLISH'`, so a dry run stops here with its preview written (FR-12).
+5. `T_FINALIZE` is a **finalizer task** (`FINALIZE = T_ROOT_DAILY`): it always runs, success or failure. It closes the run in `CTL.PIPELINE_RUN`, advances `CTL.FEED_WATERMARK` (successful non-dry runs only), resizes the warehouse back, moves loaded files to `processed/`, purges RAW rows older than `RAW_KEEP_DAYS`, drops expired snapshots and, last, sends the **run summary email** (§3.7). The root's `ERROR_INTEGRATION` (Azure Event Grid notification integration) sends the immediate failure alert.
+6. Root task settings: `TASK_AUTO_RETRY_ATTEMPTS = 2`, `SUSPEND_TASK_AFTER_NUM_FAILURES = 3`, `ALLOW_OVERLAPPING_EXECUTION = FALSE` (one run at a time). Tasks run on a dedicated warehouse `WH_PIPELINE` (auto-suspend after the run); serverless tasks are an option.
 
-**Re-running a `feed_date`**
+**Re-running and recovering**
 
-- **Resume a failed run** from the failed task: `EXECUTE TASK T_ROOT_DAILY RETRY LAST;`
-- **Re-run or backfill a specific date**: `CALL SP_RERUN('20240115');` inserts an override row in `AUDIT.RUN_CONTROL` and calls `EXECUTE TASK T_ROOT_DAILY`.
-- Re-runs are **idempotent**: COPY INTO skips files it already loaded (load history), STG for that `feed_date` is delete-then-insert, and CORE/country steps use MERGE, so running a date twice gives the same result.
-- If the source **re-sends corrected files** for a date: `SP_RERUN('20240115', reload => TRUE)` deletes that date's RAW/STG rows and COPYs with `FORCE = TRUE`. Latest-wins in CORE then applies the corrected records.
+- **Resume a failed run** from the failed task: `EXECUTE TASK T_ROOT_DAILY RETRY LAST;` (same `RUN_ID`).
+- **Re-run or backfill dates**: `CALL SP_RUN_LOAD('RANGE', '2024-01-10', '2024-01-15');` (§3.2). The earlier `SP_RERUN('20240115')` stays as a one-line wrapper: `SP_RUN_LOAD('RANGE', d, d)`, and `reload => TRUE` maps to `force_reload => TRUE`.
+- Re-runs are **idempotent**: the file registry and COPY load history skip files already loaded, STG for the run's dates is delete-then-insert, and CORE/country steps use MERGE, so running a range twice gives the same result.
+- **Undo a bad publish**: `CALL SP_ROLLBACK_RUN(:run_id);` swaps the snapshot taken before that run back in (§3.5). Within the Time Travel window, any table can also be cloned `AT(OFFSET => ...)` / `BEFORE(STATEMENT => ...)`.
 
-**Local equivalent:** the Python CLI (`skypoints run --feed-date ...`) runs the same steps in the same order on DuckDB. It does not imitate the scheduler.
+**Local equivalent:** the Python CLI (`skypoints run --mode incremental|full|range --from ... --to ... [--dry-run]`) runs the same steps in the same order on DuckDB and writes the same `CTL` tables. It does not imitate the scheduler, warehouse sizing, Time Travel or clones (a snapshot locally is a copy of the DuckDB file).
 
-Deliverable: `sql/snowflake/90_tasks.sql` (tasks, `SP_START_RUN`, `SP_RERUN`, `AUDIT.RUN_CONTROL`). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
+Deliverables: `sql/snowflake/03_ctl.sql` (control tables and seed config), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
+
+#### 3.2 Load control: one entry point, three modes, dry run (ADR-006)
+
+```sql
+CALL SP_RUN_LOAD(
+  mode           => 'INCREMENTAL' | 'FULL' | 'RANGE',
+  from_date      => '2024-01-10',   -- RANGE only (FULL: optional lower bound, default = first date in CTL.FILE_REGISTRY)
+  to_date        => '2024-01-15',   -- RANGE only (FULL: default = watermark)
+  country_code   => NULL,           -- optional: replay only one country (used when a country is re-enabled)
+  force_reload   => FALSE,          -- TRUE: re-COPY files with FORCE = TRUE even if RAW still has the rows
+  dry_run        => FALSE);         -- TRUE: load + stage + DQ + preview, publish nothing
+```
+
+`SP_RUN_LOAD` validates the arguments, inserts a `QUEUED` row into `CTL.RUN_REQUEST` with `REQUESTED_BY = CURRENT_USER()` and calls `EXECUTE TASK T_ROOT_DAILY`. Scheduled runs need no request: the root builds an `INCREMENTAL` one.
+
+| Mode | Dates processed | RAW source | CORE / country effect | Typical use |
+|---|---|---|---|---|
+| `INCREMENTAL` (default, scheduled) | Every complete `feed_date` > `CTL.FEED_WATERMARK`, oldest first (catches up after an outage) | COPY from `members/` and `redemptions/` | Latest-wins MERGE of the new rows | Daily run |
+| `RANGE` | `from_date` .. `to_date` | RAW rows if still kept (`RAW_KEEP_DAYS`), otherwise re-COPY from `processed/` with `FORCE = TRUE`; always re-COPY if `force_reload` | STG for those dates is rebuilt, then the same idempotent MERGE | Late or corrected files, backfill, replay a re-enabled country |
+| `FULL` | All dates (or `from_date` .. `to_date`) | Re-COPY from `processed/` | Rebuilds `MEMBER_MASTER`, `REDEMPTION` and country tables into `*_BUILD` tables, then `ALTER TABLE ... SWAP WITH` (readers never see a half-built table). Snapshot taken first | Logic change (e.g. new "latest" rule), disaster recovery |
+
+Why a range can be processed in **one set-based pass**: latest-wins is a deterministic maximum over (`LAST_FLIGHT_DATE`, `FEED_DATE`, `SOURCE_LINE_NO`), so `max(master, day1, day2, …)` gives the same answer in any order. The MERGE takes `QUALIFY ROW_NUMBER() OVER (PARTITION BY MEMBER_ID ORDER BY …) = 1` over every STG row in the range, not one MERGE per day. Redemptions work the same way (latest `FEED_DATE` per `TXN_ID`).
+
+**Caveats, stated up front:**
+- A `RANGE` re-applies records; it cannot **retract** one. If a bad file gave a member a wrong, *newer* record, replaying corrected files will not remove it, because the bad row still wins. To retract: roll back to the snapshot (or Time Travel clone) from before the bad run, then `RANGE` forward; or run `FULL`.
+- A member whose latest record **predates the window** is untouched by a `RANGE` (correct, but worth saying when someone expects a "refresh" to reset everything).
+- `PREVIOUS_COUNTRY_CODE` after a multi-day range is the country before the run; intermediate moves inside the range are not kept (SCD2 would be needed, Q-4).
+- `FULL` needs the files in hot or cool storage. Files already in the Azure **archive** tier must be rehydrated first (hours); `SP_RUN_LOAD` checks this and fails fast with the list of archived files.
+
+**Dry run:** the run loads RAW, builds STG, runs every DQ rule and threshold, then writes a preview to `CTL.STEP_LOG` (rows per country, rejects by reason, members that would move, new countries that would be onboarded) and stops. Files are registered with status `VALIDATED`; the next real run with the same checksums reuses those RAW rows instead of loading again. No watermark change, no snapshot, no table creation.
+
+Control tables used here (DDL in §5.3): `CTL.RUN_REQUEST`, `CTL.FEED_WATERMARK`, `CTL.PIPELINE_RUN`.
+
+```sql
+-- SP_START_RUN (sketch): pick the request or build the INCREMENTAL one
+LET req RESULTSET := (SELECT * FROM CTL.RUN_REQUEST WHERE STATUS = 'QUEUED'
+                      ORDER BY REQUESTED_AT LIMIT 1);
+-- no request → INCREMENTAL from the watermark
+SELECT DATEADD(day, 1, MIN(LAST_FEED_DATE)) INTO :from_date
+  FROM CTL.FEED_WATERMARK;                         -- slowest feed decides
+INSERT INTO CTL.PIPELINE_RUN (RUN_ID, MODE, FROM_FEED_DATE, TO_FEED_DATE, COUNTRY_FILTER, DRY_RUN,
+       STATUS, REQUESTED_BY, TRIGGER_TYPE, TASK_GRAPH_RUN_ID, STARTED_AT)
+VALUES (:run_id, :mode, :from_date, :to_date, :country, :dry_run, 'RUNNING', :requested_by,
+        IFF(:req_id IS NULL, 'SCHEDULE', 'MANUAL'),
+        SYSTEM$TASK_RUNTIME_INFO('CURRENT_TASK_GRAPH_RUN_GROUP_ID'), CURRENT_TIMESTAMP());
+
+-- SP_FINALIZE (sketch): advance the watermark only on a successful real run, never backwards
+MERGE INTO CTL.FEED_WATERMARK w
+USING (SELECT FEED_TYPE, MAX(FEED_DATE) AS D FROM CTL.FILE_REGISTRY
+       WHERE RUN_ID = :run_id AND STATUS = 'LOADED' GROUP BY FEED_TYPE) r
+ON w.FEED_TYPE = r.FEED_TYPE
+WHEN MATCHED AND r.D > w.LAST_FEED_DATE AND :mode = 'INCREMENTAL'
+  THEN UPDATE SET LAST_FEED_DATE = r.D, LAST_RUN_ID = :run_id, UPDATED_AT = CURRENT_TIMESTAMP();
+```
+
+#### 3.3 Run audit, file registry, rejects (ADR-007)
+
+- **`CTL.PIPELINE_RUN`**: one row per run: mode, date range, country filter, dry run, status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `ROLLED_BACK`), who requested it and how (schedule, manual, retry), start/end time, warehouse size used, snapshot id, error message, totals.
+- **`CTL.STEP_LOG`**: one row per step (and per feed / country where it matters): rows read, inserted, updated, deleted, rejected, held, the step's `QUERY_ID` (to open the query profile) and timing. Row counts come from the DML result: `SELECT "number of rows inserted", "number of rows updated" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))` after a MERGE.
+- **`CTL.FILE_REGISTRY`**: one row per file: name, path, feed, `feed_date`, size, checksum, expected row count from the `H` header (or trailer / manifest, Q-21), rows loaded, status (`REGISTERED`, `VALIDATED`, `LOADED`, `DUPLICATE`, `SUPERSEDED`, `FAILED`), `RUN_ID`. It prevents double loads (same checksum already `LOADED` → `DUPLICATE`, skipped) and lets DQ-12/DQ-25 reconcile the header count against loaded rows. A file with a known name but a **new** checksum is a re-send: it is held with an alert unless the run is a `RANGE` with `force_reload`.
+- **`STG.REJECTS`**: one table for both feeds. A bad row is quarantined with its raw content, `REASON_CODE` (= DQ rule id, catalogued in `CTL.DQ_RULE`) and detail, instead of failing the load. `REPROCESS_STATUS` lets a fixed row be replayed.
+- **Thresholds** live in `CTL.DQ_THRESHOLD` (per feed, optionally per country or rule): e.g. "fail the run if more than 1% of member rows are rejected". The DQ gate compares `rejected / received` and raises DQ-29.
+
+```sql
+-- Register this run's files from the stage directory (checksum + size), skip duplicates
+ALTER STAGE RAW.LANDING REFRESH SUBPATH = 'members/feed_date=20240115/';
+MERGE INTO CTL.FILE_REGISTRY f
+USING (SELECT RELATIVE_PATH, SIZE, COALESCE(MD5, ETAG) AS CHECKSUM
+       FROM DIRECTORY(@RAW.LANDING)
+       WHERE RELATIVE_PATH LIKE 'members/feed_date=20240115/%') d
+ON f.CHECKSUM = d.CHECKSUM AND f.STATUS = 'LOADED'
+WHEN MATCHED THEN UPDATE SET LAST_SEEN_RUN_ID = :run_id                  -- already loaded: skip
+WHEN NOT MATCHED THEN INSERT (FILE_ID, FEED_TYPE, FILE_PATH, FILE_NAME, FEED_DATE, FILE_SIZE, CHECKSUM, STATUS, RUN_ID)
+  VALUES (UUID_STRING(), 'MEMBER', d.RELATIVE_PATH, SPLIT_PART(d.RELATIVE_PATH, '/', -1),
+          '2024-01-15', d.SIZE, d.CHECKSUM, 'REGISTERED', :run_id);
+
+-- Load only the registered files of this run (explicit FILES list, built from the registry)
+COPY INTO RAW.MEMBER_PROFILE_RAW FROM @RAW.LANDING/members/feed_date=20240115/
+  FILES = (/* names from CTL.FILE_REGISTRY WHERE RUN_ID = :run_id AND STATUS = 'REGISTERED' */)
+  FILE_FORMAT = RAW.FF_MEMBERS ON_ERROR = CONTINUE;
+
+-- Threshold check in the DQ gate
+SELECT t.FEED_TYPE, s.REJECTED / NULLIF(s.RECEIVED, 0) * 100 AS REJECT_PCT, t.MAX_REJECT_PCT
+FROM CTL.DQ_THRESHOLD t JOIN run_totals s USING (FEED_TYPE)
+WHERE s.RECEIVED >= t.MIN_ROWS AND REJECT_PCT > t.MAX_REJECT_PCT AND t.ACTION = 'FAIL_RUN';
+-- any row → raise DQ-29, the gate fails, nothing is published
+```
+
+#### 3.4 Country control: auto-onboarding and an on/off switch per country (ADR-008)
+
+`CTL.COUNTRY_CONTROL` is the one place that says which country tables exist and which are being loaded. It replaces the earlier `REF.COUNTRY` (its aliases and table names move here). `REF.ISO_COUNTRY` holds the full ISO-3166 list (alpha-2, alpha-3, English short name) as seed data.
+
+**Auto-onboarding a new country.** When a staged row's country is not in `CTL.COUNTRY_CONTROL`:
+1. If it matches an ISO alpha-3 or alpha-2 code (or the name) in `REF.ISO_COUNTRY`, the publish phase calls `SP_ONBOARD_COUNTRIES(:run_id)`: it inserts the country into `CTL.COUNTRY_CONTROL` (`AUTO_CREATED = TRUE`, `IS_ENABLED` = config `AUTO_ENABLE_NEW_COUNTRY`, default `TRUE`), runs `CREATE TABLE IF NOT EXISTS COUNTRY.TABLE_<NAME> LIKE COUNTRY.TABLE_TEMPLATE` (inherits the schema's 4-day retention), grants the country role, and raises an informational alert (DQ-27). The rows are then routed in the same run.
+2. If it is not a valid ISO code (`PHIL`, `XX`, typos), it is **not** onboarded: the row goes to `STG.REJECTS` with DQ-9. This guard stops a typo from creating a table. A person adds an alias (`PHIL` → `PHL`) and replays with `RANGE`.
+3. A dry run only reports "would onboard" and creates nothing.
+
+**Switching a country off for a few days.** `CALL SP_SET_COUNTRY_ENABLED('PHL', FALSE, until_date => '2024-01-20', reason => 'source sent bad PHL data');`
+
+| While a country is disabled | Behaviour |
+|---|---|
+| Rows whose **new** country is the disabled one | Staged and validated as usual, then marked `PUBLISH_STATUS = 'HELD'` in `STG.MEMBER_PROFILE`. They do not reach `MEMBER_MASTER` or the country table. Counted as `ROWS_HELD` in `CTL.STEP_LOG` and in reconciliation (received = loaded + rejected + held) |
+| A member **leaving** the disabled country (new record for another country) | Processed normally, including the delete from the disabled country's table. The "one country per member" invariant wins over the switch |
+| The disabled country's table | Left as it was; still readable |
+| Redemptions | Not affected (they have no country; the join view uses the member's current country) |
+| `HELD` rows | Never purged by STG retention while held |
+
+**Switching it back on.** `CALL SP_SET_COUNTRY_ENABLED('PHL', TRUE);` sets the flag and queues `SP_RUN_LOAD('RANGE', disabled_from, watermark, country_code => 'PHL')`, which publishes the held rows through the same latest-wins MERGE. If `until_date` is set, `SP_START_RUN` re-enables the country automatically on that date. Every change is stamped in `CTL.COUNTRY_CONTROL` (`UPDATED_BY`, `UPDATED_AT`, `DISABLED_REASON`).
+
+```sql
+-- SP_ONBOARD_COUNTRIES (sketch)
+INSERT INTO CTL.COUNTRY_CONTROL (COUNTRY_CODE, COUNTRY_NAME, TARGET_TABLE, ALIASES, IS_ENABLED,
+                                 AUTO_CREATED, CREATED_BY_RUN_ID, CREATED_AT)
+SELECT DISTINCT i.ALPHA3, i.SHORT_NAME,
+       'TABLE_' || REGEXP_REPLACE(UPPER(i.SHORT_NAME), '[^A-Z0-9]+', '_'),
+       ARRAY_CONSTRUCT(i.ALPHA2, i.ALPHA3), :auto_enable, TRUE, :run_id, CURRENT_TIMESTAMP()
+FROM STG.MEMBER_PROFILE s
+JOIN REF.ISO_COUNTRY i ON UPPER(s.COUNTRY_RAW) IN (i.ALPHA3, i.ALPHA2, UPPER(i.SHORT_NAME))
+WHERE s.RUN_ID = :run_id
+  AND NOT EXISTS (SELECT 1 FROM CTL.COUNTRY_CONTROL c WHERE c.COUNTRY_CODE = i.ALPHA3);
+-- then, for each new row: EXECUTE IMMEDIATE 'CREATE TABLE IF NOT EXISTS COUNTRY.' || target_table
+--                                          || ' LIKE COUNTRY.TABLE_TEMPLATE';
+
+-- Hold rows for disabled countries (in SP_STAGE)
+UPDATE STG.MEMBER_PROFILE s SET PUBLISH_STATUS = 'HELD'
+FROM CTL.COUNTRY_CONTROL c
+WHERE s.RUN_ID = :run_id AND s.COUNTRY_CODE = c.COUNTRY_CODE AND NOT c.IS_ENABLED;
+```
+
+#### 3.5 Retention, Time Travel and snapshots (ADR-009)
+
+Time Travel and Fail-safe are charged as storage of changed micro-partitions; on tables rewritten by a daily MERGE at this volume that is real money. Retention is therefore set per layer, as short as recovery needs:
+
+| Layer | Table type | Time Travel | Fail-safe | Why |
+|---|---|---|---|---|
+| `RAW` | **Transient** | **1 day** | none | Can always be rebuilt from the files in the stage; rows purged after `RAW_KEEP_DAYS` (default 7). 1 day is the transient maximum; 2–3 days would need a permanent table and add 7 days of Fail-safe, not worth it for reloadable data |
+| `STG` incl. `STG.REJECTS` | Transient | 1 day | none | Rebuilt from RAW by any `RANGE` run. `HELD` rows of disabled countries are kept until replayed |
+| `CORE` (member master, redemptions) | Permanent | **7 days** (config 4–7) | 7 days (fixed by Snowflake) | The source of truth: cannot be rebuilt if old files have been deleted |
+| `COUNTRY` (country tables) | Permanent | **4 days** (config 4–7) | 7 days (fixed) | Derived from `MEMBER_MASTER`. Snowflake caps Time Travel on transient tables at 1 day, so the 4–7 day window needs permanent tables. If cost matters more than the window, make them transient with 1 day: they can be rebuilt by routing |
+| `CTL` | Permanent | 7 days | 7 days | Small; audit trail |
+| Snapshots (`SNAP` schema) | Zero-copy clones | 0 | — | Dropped after `SNAPSHOT_KEEP_DAYS` (default 7) |
+| Files in Blob | — | — | — | Lifecycle: `processed/` hot → cool after 7 days → archive after 90 days → delete per retention policy (Q-17) |
+
+Time Travel above 1 day needs Snowflake **Enterprise** edition and a permanent table (A-21). Snapshots are transient clones of permanent tables, which Snowflake allows; they cost nothing until the source changes.
+
+```sql
+CREATE TRANSIENT SCHEMA RAW     DATA_RETENTION_TIME_IN_DAYS = 1;
+CREATE TRANSIENT SCHEMA STG     DATA_RETENTION_TIME_IN_DAYS = 1;
+CREATE SCHEMA COUNTRY DATA_RETENTION_TIME_IN_DAYS = 4;            -- transient caps Time Travel at 1 day
+CREATE SCHEMA CORE DATA_RETENTION_TIME_IN_DAYS = 7;
+CREATE SCHEMA CTL  DATA_RETENTION_TIME_IN_DAYS = 7;
+CREATE TRANSIENT SCHEMA SNAP    DATA_RETENTION_TIME_IN_DAYS = 0;
+
+-- Purge RAW after N days (files in processed/ are the archive); called by T_FINALIZE
+DELETE FROM RAW.MEMBER_PROFILE_RAW
+ WHERE FEED_DATE < DATEADD(day, -:raw_keep_days, CURRENT_DATE());
+
+-- Snapshot before FULL / RANGE (zero-copy: no data is copied until the source changes)
+CREATE TRANSIENT TABLE SNAP.MEMBER_MASTER_R20240115_001 CLONE CORE.MEMBER_MASTER;
+CREATE TRANSIENT TABLE SNAP.TABLE_INDIA_R20240115_001  CLONE COUNTRY.TABLE_INDIA;   -- loop over CTL.COUNTRY_CONTROL
+INSERT INTO CTL.SNAPSHOT_REGISTRY (RUN_ID, SOURCE_TABLE, SNAPSHOT_TABLE, CREATED_AT, EXPIRES_AT)
+  VALUES (:run_id, 'CORE.MEMBER_MASTER', 'SNAP.MEMBER_MASTER_R20240115_001',
+          CURRENT_TIMESTAMP(), DATEADD(day, :snapshot_keep_days, CURRENT_TIMESTAMP()));
+
+-- SP_ROLLBACK_RUN(:run_id): instant, metadata-only
+ALTER TABLE CORE.MEMBER_MASTER SWAP WITH SNAP.MEMBER_MASTER_R20240115_001;
+-- ... same for each country table; PIPELINE_RUN.STATUS = 'ROLLED_BACK'
+```
+
+Clones share storage with their source only until the source changes, so a snapshot costs roughly the data the reload rewrites, for as long as it is kept. That is why snapshots expire.
+
+#### 3.6 Partition-aware processing and warehouse sizing (ADR-010)
+
+- **Every step touches only the run's dates.** COPY reads only `feed_date=YYYYMMDD/` folders. RAW, STG and REJECTS queries filter `FEED_DATE BETWEEN :from AND :to` (and `RUN_ID`), which prunes micro-partitions because rows arrive in `feed_date` order. Routing reads only members changed by this run (`LAST_RUN_ID = :run_id` in `MEMBER_MASTER`).
+- **Clustering** on large tables: `CORE.MEMBER_MASTER`, `STG.MEMBER_PROFILE` and `STG.REJECTS` use `CLUSTER BY (COUNTRY_CODE, FEED_DATE)` (low cardinality first, as Snowflake recommends). RAW is left without a clustering key: natural load order already groups it by `FEED_DATE`, and automatic reclustering would cost credits on data purged within days. Country tables hold one country, so they cluster by `FEED_DATE` only once they pass about 1 TB. Clustering health is checked with `SYSTEM$CLUSTERING_INFORMATION` and the "partitions scanned / total" of each step's `QUERY_ID` in `CTL.STEP_LOG`.
+- **Warehouse sizing per mode**: `SP_START_RUN` reads the size for the run's mode from `CTL.PIPELINE_CONFIG` and resizes `WH_PIPELINE`; `T_FINALIZE` (which always runs) sets it back. Because `WH_PIPELINE` is dedicated and runs are not allowed to overlap, a resize never affects other workloads.
+
+```sql
+-- CTL.PIPELINE_CONFIG: WH_SIZE_INCREMENTAL = 'MEDIUM', WH_SIZE_RANGE = 'LARGE', WH_SIZE_FULL = 'XLARGE', WH_SIZE_BASE = 'MEDIUM'
+EXECUTE IMMEDIATE 'ALTER WAREHOUSE WH_PIPELINE SET WAREHOUSE_SIZE = ''' || :size || ''' WAIT_FOR_COMPLETION = TRUE';
+-- in SP_FINALIZE
+EXECUTE IMMEDIATE 'ALTER WAREHOUSE WH_PIPELINE SET WAREHOUSE_SIZE = ''' || :base_size || '''';
+```
+
+Sizes are starting points to tune from the step timings in `CTL.STEP_LOG`. A larger size helps the big COPY and MERGE steps; it does not help small steps, which is why the daily run stays at the base size.
+
+#### 3.7 Notifications: one run summary email per run, immediate alerts only for urgent events (ADR-011)
+
+**Principle:** people get **one consolidated summary email for every run**, success or failure, and an **immediate alert only when someone has to act now**. Everything else is grouped into the summary, so the inbox is not flooded and nothing important is missed.
+
+**Immediate alerts (sent at once, on their own, whatever the summary says):**
+
+| Event | Detected by | Why it can't wait for the summary |
+|---|---|---|
+| Run failed or blocked: a step error, task retries exhausted, or the DQ gate blocks publishing (DQ-6, DQ-25, DQ-29, FAIL_FILE) | Task `ERROR_INTEGRATION` + an alert on `CTL.PIPELINE_RUN` | Country tables are stale until someone fixes it |
+| Files missing by the cut-off time (`FILES_CUTOFF_TIME`) | Snowflake `ALERT` on the stage directory / `CTL.FILE_REGISTRY` | No files means no run, and no run means **no summary email**: silence must not look like success |
+| Run overdue: no `SUCCEEDED` run for the expected `feed_date` by `RUN_SLA_TIME` | Snowflake `ALERT` on `CTL.PIPELINE_RUN` | Catches hung runs and a suspended root task |
+| Cost spike | **Resource Monitor** on `WH_PIPELINE` (notify at 80%, 100% of the credit quota) | Runaway FULL/RANGE runs or a wrong warehouse size |
+
+**Run summary email (sent by `T_FINALIZE` at the end of every run, dry runs included):**
+
+| Section | Content |
+|---|---|
+| Header | Overall status ✅ / ⚠ / ❌, `RUN_ID`, mode, date range, country filter, dry run, triggered by, start, end, duration |
+| Files | Per feed: files loaded, duplicates skipped, re-sends held, `H` header count vs loaded rows (match / mismatch) |
+| Per country | Rows read, inserted, updated, moved in / out, rejected, held, and the country's enabled flag |
+| Data quality | Reject % per feed against the soft (warning) and hard (fail) limits in `CTL.DQ_THRESHOLD`; top 5 reject reasons with counts |
+| Warnings | New countries onboarded; **daily reminder of every disabled country** (with `DISABLED_REASON` and `until_date`); volume ±30% vs the 7-day average per feed and per country (`VOLUME_DEVIATION_PCT`); orphan redemptions |
+| Cost | Warehouse and size used, credits consumed by the run (from `WAREHOUSE_METERING_HISTORY` / query history of the run's queries) |
+| State | Watermark before → after, snapshot taken (name, expiry), retention purges done |
+
+**Status rule:** any critical item (failed step, blocked gate, hard limit breached) ⇒ ❌; else any warning (soft limit, volume deviation, new or disabled country, header mismatch on a WARN rule) ⇒ ⚠; else ✅. The status goes in the subject line: `[SkyPoints] ⚠ INCREMENTAL 2024-01-15 – 2 warnings`.
+
+**Implementation**
+
+- `CTL.NOTIFICATION_CONFIG` decides who gets what: one row per event (`RUN_SUMMARY`, `RUN_FAILED`, `FILES_MISSING`, `RUN_OVERDUE`, `COST_SPIKE`), severity, channel (`EMAIL`, or a webhook/queue integration later), recipients, enabled flag. No addresses in code.
+- `CTL.ALERT_LOG` records every alert sent: event, alert key (e.g. `FILES_MISSING:2024-01-15`), severity, first sent, last sent, status `OPEN` / `RESOLVED`. It gives **dedupe** (an open alert is not resent more often than `ALERT_REPEAT_HOURS`) and a **recovery notice** ("files for 2024-01-15 arrived at 03:40, run SUCCEEDED") when the condition clears.
+- `SP_SEND_RUN_SUMMARY(:run_id)` builds an HTML email from `CTL.PIPELINE_RUN`, `CTL.STEP_LOG`, `CTL.FILE_REGISTRY`, `CTL.DQ_RESULTS`, `CTL.COUNTRY_CONTROL` and sends it with `SYSTEM$SEND_EMAIL` through an email notification integration. It is the last step of `T_FINALIZE`, so it runs on failure too.
+- Snowflake **`ALERT`** objects run the time-based checks (files missing, overdue) on a schedule; the run-failed alert comes from the task's `ERROR_INTEGRATION` and from the finalizer.
+- The local demo prints the same summary to the console (`skypoints report`) instead of emailing it.
+
+```sql
+CREATE NOTIFICATION INTEGRATION SKYPOINTS_EMAIL_INT TYPE = EMAIL ENABLED = TRUE
+  ALLOWED_RECIPIENTS = ('data-eng-oncall@example.com', 'loyalty-ops@example.com');
+
+-- End of SP_FINALIZE
+CALL SP_SEND_RUN_SUMMARY(:run_id);   -- builds subject + HTML body, then:
+-- CALL SYSTEM$SEND_EMAIL('SKYPOINTS_EMAIL_INT', :recipients, :subject, :html_body, 'text/html');
+
+-- Immediate alert: files missing at the cut-off (runs every 15 minutes)
+CREATE ALERT CTL.A_FILES_MISSING WAREHOUSE = WH_OPS SCHEDULE = '15 MINUTE'
+  IF (EXISTS (
+        SELECT 1 FROM CTL.FEED_WATERMARK w
+        WHERE CURRENT_TIME() > (SELECT VALUE::TIME FROM CTL.PIPELINE_CONFIG WHERE KEY = 'FILES_CUTOFF_TIME')
+          AND w.LAST_FEED_DATE < DATEADD(day, -1, CURRENT_DATE())          -- yesterday's feed not loaded
+          AND NOT EXISTS (SELECT 1 FROM CTL.FILE_REGISTRY f
+                          WHERE f.FEED_TYPE = w.FEED_TYPE
+                            AND f.FEED_DATE = DATEADD(day, -1, CURRENT_DATE()))))
+  THEN CALL CTL.SP_RAISE_ALERT('FILES_MISSING', TO_CHAR(DATEADD(day, -1, CURRENT_DATE()), 'YYYY-MM-DD'));
+-- SP_RAISE_ALERT: look up CTL.NOTIFICATION_CONFIG, skip if an OPEN alert with this key was sent
+-- within ALERT_REPEAT_HOURS, send, write CTL.ALERT_LOG. A twin check marks it RESOLVED and sends the recovery notice.
+
+-- Cost spike
+CREATE RESOURCE MONITOR RM_PIPELINE WITH CREDIT_QUOTA = 500 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY
+  TRIGGERS ON 80 PERCENT DO NOTIFY ON 100 PERCENT DO NOTIFY;
+ALTER WAREHOUSE WH_PIPELINE SET RESOURCE_MONITOR = RM_PIPELINE;
+```
+
+The quota, cut-off time, SLA time and volume threshold are placeholders to agree with the business (Q-22).
 
 ## 4. Inputs
 
@@ -196,30 +454,30 @@ The build should include a small **adapter** (`ingest/excel_adapter.py`) that ma
 
 ## 5. Data model (target DDL — Snowflake reference)
 
-Every table carries lineage columns: `LOAD_ID`, `SOURCE_FILE`, `SOURCE_LINE_NO`, `FEED_DATE`, `LOADED_AT`.
+Every table carries lineage columns: `RUN_ID` (one per pipeline run, from `CTL.PIPELINE_RUN`), `SOURCE_FILE`, `SOURCE_LINE_NO`, `FEED_DATE`, `LOADED_AT`. Schemas and their retention are in §3.5.
 
-### 5.1 RAW (landing — never reject, store as received)
+### 5.1 RAW (landing — never reject, store as received; transient, 1-day Time Travel)
 ```sql
-CREATE TABLE RAW.MEMBER_PROFILE_RAW (
-  LOAD_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
+CREATE TRANSIENT TABLE RAW.MEMBER_PROFILE_RAW (
+  RUN_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
   RECORD_TYPE STRING, RAW_LINE STRING,           -- the original line, for audit/replay
   MEMBER_NAME STRING, MEMBER_ID STRING, ENROLLMENT_DATE STRING, LAST_FLIGHT_DATE STRING,
   TIER_CODE STRING, AGENT_NAME STRING, STATE STRING, COUNTRY STRING, POST_CODE STRING,
   DOB STRING, IS_ACTIVE STRING,
   LOADED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
-) CLUSTER BY (FEED_DATE);
+) DATA_RETENTION_TIME_IN_DAYS = 1;   -- no clustering key: load order already groups by FEED_DATE (§3.6)
 
-CREATE TABLE RAW.REDEMPTION_RAW (
-  LOAD_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
+CREATE TRANSIENT TABLE RAW.REDEMPTION_RAW (
+  RUN_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
   PAYLOAD VARIANT, LOADED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
-) CLUSTER BY (FEED_DATE);
+) DATA_RETENTION_TIME_IN_DAYS = 1;
 ```
-All-string RAW is deliberate: a bad date must not fail the COPY of a billion-row file.
+All-string RAW is deliberate: a bad date must not fail the COPY of a billion-row file. Rows older than `RAW_KEEP_DAYS` are purged; the files in `processed/` are the archive.
 
-### 5.2 STAGING
+### 5.2 STAGING (transient)
 ```sql
-CREATE TABLE STG.MEMBER_PROFILE (
-  LOAD_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
+CREATE TRANSIENT TABLE STG.MEMBER_PROFILE (
+  RUN_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
   MEMBER_ID VARCHAR(18) NOT NULL, MEMBER_NAME VARCHAR(255) NOT NULL,
   ENROLLMENT_DATE DATE NOT NULL, LAST_FLIGHT_DATE DATE,
   TIER_CODE VARCHAR(5), AGENT_NAME VARCHAR(255), STATE VARCHAR(5),
@@ -230,56 +488,124 @@ CREATE TABLE STG.MEMBER_PROFILE (
   STALE_MEMBER CHAR(1),                               -- derived FR-5 ('Y'/'N')
   DAYS_SINCE_LAST_FLIGHT NUMBER,                      -- derived, helps explain STALE
   DQ_WARNINGS ARRAY,                                  -- non-blocking issues
-  RECORD_HASH STRING                                  -- for change detection
-) CLUSTER BY (FEED_DATE, COUNTRY_CODE);
+  RECORD_HASH STRING,                                 -- for change detection
+  PUBLISH_STATUS STRING DEFAULT 'PENDING'             -- PENDING / PUBLISHED / HELD (country disabled, FR-16)
+) CLUSTER BY (COUNTRY_CODE, FEED_DATE);
 
-CREATE TABLE STG.REDEMPTION (
-  LOAD_ID STRING, SOURCE_FILE STRING, FEED_DATE DATE,
+CREATE TRANSIENT TABLE STG.REDEMPTION (
+  RUN_ID STRING, SOURCE_FILE STRING, FEED_DATE DATE,
   MEMBER_ID VARCHAR(18), TXN_ID VARCHAR(50), TXN_DATE DATE,
   PARTNER VARCHAR(100), MILES_REDEEMED NUMBER(12,0), STATUS VARCHAR(20)
-) CLUSTER BY (FEED_DATE);
+);
 ```
 
-### 5.3 REJECTS, AUDIT, REF
+### 5.3 Rejects, control (CTL) and reference (REF)
 ```sql
-CREATE TABLE REJECTS.MEMBER_PROFILE_REJECTS (
-  LOAD_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
-  RAW_LINE STRING, RULE_ID STRING, REASON STRING, REJECTED_AT TIMESTAMP_NTZ);
-CREATE TABLE REJECTS.REDEMPTION_REJECTS (LOAD_ID STRING, SOURCE_FILE STRING, FEED_DATE DATE,
-  PAYLOAD VARIANT, RULE_ID STRING, REASON STRING, REJECTED_AT TIMESTAMP_NTZ);
+-- One quarantine table for both feeds (replaces REJECTS.MEMBER_PROFILE_REJECTS / REDEMPTION_REJECTS)
+CREATE TRANSIENT TABLE STG.REJECTS (
+  REJECT_ID STRING DEFAULT UUID_STRING(), RUN_ID STRING, FEED_TYPE STRING,   -- MEMBER / REDEMPTION
+  SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
+  COUNTRY_CODE CHAR(3),                     -- when it could be derived
+  RECORD_KEY STRING,                        -- member_id or txn_id, if present
+  RAW_RECORD VARIANT,                       -- the line (as string) or the JSON object
+  REASON_CODE STRING,                       -- DQ rule id, see CTL.DQ_RULE
+  REASON_DETAIL STRING, SEVERITY STRING,
+  REPROCESS_STATUS STRING DEFAULT 'NEW',    -- NEW / REPROCESSED / IGNORED
+  REJECTED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+) CLUSTER BY (COUNTRY_CODE, FEED_DATE);
 
-CREATE TABLE AUDIT.LOAD_LOG (LOAD_ID STRING, SOURCE_FILE STRING, FILE_CHECKSUM STRING,
-  FEED_DATE DATE, FEED_TYPE STRING, STATUS STRING,  -- STARTED/SUCCEEDED/FAILED/SKIPPED
+-- Load control
+CREATE TABLE CTL.RUN_REQUEST (REQUEST_ID STRING, MODE STRING, FROM_FEED_DATE DATE, TO_FEED_DATE DATE,
+  COUNTRY_CODE CHAR(3), FORCE_RELOAD BOOLEAN, DRY_RUN BOOLEAN,
+  STATUS STRING,                            -- QUEUED / PICKED / CANCELLED
+  REQUESTED_BY STRING, REQUESTED_AT TIMESTAMP_NTZ, RUN_ID STRING);
+CREATE TABLE CTL.FEED_WATERMARK (FEED_TYPE STRING PRIMARY KEY, LAST_FEED_DATE DATE,
+  LAST_RUN_ID STRING, UPDATED_AT TIMESTAMP_NTZ);
+CREATE TABLE CTL.PIPELINE_CONFIG (KEY STRING PRIMARY KEY, VALUE VARIANT, DESCRIPTION STRING,
+  UPDATED_BY STRING, UPDATED_AT TIMESTAMP_NTZ);
+  -- RAW_KEEP_DAYS=7, SNAPSHOT_KEEP_DAYS=7, AUTO_ENABLE_NEW_COUNTRY=TRUE, WH_SIZE_<MODE>, WH_SIZE_BASE,
+  -- FILES_CUTOFF_TIME, RUN_SLA_TIME, VOLUME_DEVIATION_PCT=30, ALERT_REPEAT_HOURS=4
+
+-- Run audit
+CREATE TABLE CTL.PIPELINE_RUN (RUN_ID STRING PRIMARY KEY, REQUEST_ID STRING,
+  MODE STRING, FROM_FEED_DATE DATE, TO_FEED_DATE DATE, COUNTRY_FILTER CHAR(3), DRY_RUN BOOLEAN,
+  STATUS STRING,                            -- RUNNING / SUCCEEDED / FAILED / ROLLED_BACK
+  SUMMARY_STATUS STRING,                    -- OK / WARN / CRITICAL (drives ✅ ⚠ ❌ in the summary email)
+  REQUESTED_BY STRING, TRIGGER_TYPE STRING, -- SCHEDULE / MANUAL / RETRY
+  TASK_GRAPH_RUN_ID STRING, WAREHOUSE_SIZE STRING, SNAPSHOT_ID STRING,
+  ROWS_RECEIVED NUMBER, ROWS_LOADED NUMBER, ROWS_REJECTED NUMBER, ROWS_HELD NUMBER, CREDITS_USED NUMBER(10,3),
+  STARTED_AT TIMESTAMP_NTZ, ENDED_AT TIMESTAMP_NTZ, ERROR_MESSAGE STRING);
+CREATE TABLE CTL.STEP_LOG (RUN_ID STRING, STEP_NAME STRING, FEED_TYPE STRING, FEED_DATE DATE,
+  COUNTRY_CODE CHAR(3), STATUS STRING,      -- SUCCEEDED / FAILED / SKIPPED / DRY_RUN
+  ROWS_READ NUMBER, ROWS_INSERTED NUMBER, ROWS_UPDATED NUMBER, ROWS_DELETED NUMBER,
+  ROWS_REJECTED NUMBER, ROWS_HELD NUMBER, DETAILS VARIANT,   -- dry-run preview, moves, partitions scanned
+  QUERY_ID STRING, STARTED_AT TIMESTAMP_NTZ, ENDED_AT TIMESTAMP_NTZ, ERROR_MESSAGE STRING);
+
+-- File manifest (replaces AUDIT.LOAD_LOG)
+CREATE TABLE CTL.FILE_REGISTRY (FILE_ID STRING PRIMARY KEY, FEED_TYPE STRING, FILE_PATH STRING,
+  FILE_NAME STRING, FEED_DATE DATE, FILE_TS STRING,          -- HHMMSSTT from the name
+  FILE_SIZE NUMBER, CHECKSUM STRING,                         -- MD5 from the stage directory (ETAG if MD5 absent)
+  EXPECTED_ROWS NUMBER,                                      -- from the H header / trailer / manifest (Q-21)
   ROWS_RECEIVED NUMBER, ROWS_LOADED NUMBER, ROWS_REJECTED NUMBER,
-  STARTED_AT TIMESTAMP_NTZ, FINISHED_AT TIMESTAMP_NTZ);
-CREATE TABLE AUDIT.DQ_RESULTS (LOAD_ID STRING, RULE_ID STRING, SEVERITY STRING,
-  FAILED_ROWS NUMBER, CHECKED_ROWS NUMBER, RUN_AT TIMESTAMP_NTZ);
+  STATUS STRING,  -- REGISTERED / VALIDATED / LOADED / DUPLICATE / SUPERSEDED / FAILED
+  RUN_ID STRING, LAST_SEEN_RUN_ID STRING, REGISTERED_AT TIMESTAMP_NTZ, LOADED_AT TIMESTAMP_NTZ);
 
-CREATE TABLE REF.COUNTRY (           -- seed data, drives routing and table generation
-  COUNTRY_CODE CHAR(3) PRIMARY KEY,  -- ISO alpha-3: IND, USA, PHL, CAN, AUS
-  COUNTRY_NAME STRING,               -- India, United States, ...
-  TARGET_TABLE STRING,               -- TABLE_INDIA, TABLE_USA, ...
-  ALIASES ARRAY);                    -- ['IN','IND','INDIA'], ['PHIL','PH','PHL'], ['AU','AUS'] ...
+-- Data quality
+CREATE TABLE CTL.DQ_RULE (RULE_ID STRING PRIMARY KEY, DESCRIPTION STRING, SEVERITY STRING, IS_ACTIVE BOOLEAN);
+CREATE TABLE CTL.DQ_RESULTS (RUN_ID STRING, RULE_ID STRING, FEED_TYPE STRING, COUNTRY_CODE CHAR(3),
+  SEVERITY STRING, FAILED_ROWS NUMBER, CHECKED_ROWS NUMBER, RUN_AT TIMESTAMP_NTZ);
+CREATE TABLE CTL.DQ_THRESHOLD (FEED_TYPE STRING, COUNTRY_CODE CHAR(3), RULE_ID STRING,  -- NULL = all
+  SOFT_REJECT_PCT NUMBER(5,2),              -- above → warning in the summary
+  MAX_REJECT_PCT NUMBER(5,2),               -- above → ACTION
+  MIN_ROWS NUMBER, ACTION STRING);          -- FAIL_RUN / WARN
+  -- seed: ('MEMBER', NULL, NULL, 0.5, 1.0, 1000, 'FAIL_RUN'), ('REDEMPTION', NULL, NULL, 0.5, 1.0, 1000, 'FAIL_RUN')
+
+-- Countries (replaces REF.COUNTRY)
+CREATE TABLE CTL.COUNTRY_CONTROL (
+  COUNTRY_CODE CHAR(3) PRIMARY KEY,         -- ISO alpha-3: IND, USA, PHL, CAN, AUS
+  COUNTRY_NAME STRING, TARGET_TABLE STRING, -- TABLE_INDIA, ...
+  ALIASES ARRAY,                            -- ['IN','IND','INDIA'], ['PHIL','PH','PHL'], ['AU','AUS']
+  IS_ENABLED BOOLEAN DEFAULT TRUE,          -- the on/off switch
+  DISABLED_FROM DATE, DISABLED_UNTIL DATE, DISABLED_REASON STRING,
+  AUTO_CREATED BOOLEAN, CREATED_BY_RUN_ID STRING, CREATED_AT TIMESTAMP_NTZ,
+  LAST_LOADED_FEED_DATE DATE, LAST_ROW_COUNT NUMBER,
+  UPDATED_BY STRING, UPDATED_AT TIMESTAMP_NTZ);
+
+-- Snapshots and notifications
+CREATE TABLE CTL.SNAPSHOT_REGISTRY (SNAPSHOT_ID STRING, RUN_ID STRING, SOURCE_TABLE STRING,
+  SNAPSHOT_TABLE STRING, CREATED_AT TIMESTAMP_NTZ, EXPIRES_AT TIMESTAMP_NTZ, STATUS STRING);  -- ACTIVE / RESTORED / DROPPED
+CREATE TABLE CTL.NOTIFICATION_CONFIG (EVENT STRING, SEVERITY STRING, CHANNEL STRING,
+  RECIPIENTS ARRAY, IS_ENABLED BOOLEAN);    -- RUN_SUMMARY, RUN_FAILED, FILES_MISSING, RUN_OVERDUE, COST_SPIKE
+CREATE TABLE CTL.ALERT_LOG (ALERT_ID STRING, EVENT STRING, ALERT_KEY STRING, SEVERITY STRING,
+  RUN_ID STRING, MESSAGE STRING, STATUS STRING,   -- OPEN / RESOLVED
+  FIRST_SENT_AT TIMESTAMP_NTZ, LAST_SENT_AT TIMESTAMP_NTZ, SEND_COUNT NUMBER, RESOLVED_AT TIMESTAMP_NTZ);
+
+-- Reference seed data
+CREATE TABLE REF.ISO_COUNTRY (ALPHA3 CHAR(3) PRIMARY KEY, ALPHA2 CHAR(2), SHORT_NAME STRING);  -- full ISO-3166 list
 CREATE TABLE REF.TIER (TIER_CODE STRING PRIMARY KEY, TIER_NAME STRING); -- GLD, SLV, PLT
 ```
 
 ### 5.4 CORE and COUNTRY
 ```sql
-CREATE TABLE CORE.MEMBER_MASTER (        -- exactly one row per MEMBER_ID
+CREATE TABLE CORE.MEMBER_MASTER (        -- exactly one row per MEMBER_ID; permanent, Time Travel 7 days
   MEMBER_ID VARCHAR(18) PRIMARY KEY, MEMBER_NAME VARCHAR(255),
   ENROLLMENT_DATE DATE, LAST_FLIGHT_DATE DATE, TIER_CODE VARCHAR(5), AGENT_NAME VARCHAR(255),
   STATE VARCHAR(5), COUNTRY_CODE CHAR(3), POST_CODE VARCHAR(10), DOB DATE, IS_ACTIVE CHAR(1),
   AGE NUMBER(3), STALE_MEMBER CHAR(1),
   PREVIOUS_COUNTRY_CODE CHAR(3),          -- set when a member moves
-  RECORD_HASH STRING, SOURCE_FILE STRING, FEED_DATE DATE, UPDATED_AT TIMESTAMP_NTZ
-) CLUSTER BY (COUNTRY_CODE);
+  RECORD_HASH STRING, SOURCE_FILE STRING, FEED_DATE DATE,
+  LAST_RUN_ID STRING,                     -- routing reads only members changed by this run
+  UPDATED_AT TIMESTAMP_NTZ
+) CLUSTER BY (COUNTRY_CODE, FEED_DATE);
 
--- Generated for every row in REF.COUNTRY (never hand-written per country):
-CREATE TABLE COUNTRY.TABLE_INDIA LIKE CORE.MEMBER_MASTER;   -- same columns
+-- Template; one table per CTL.COUNTRY_CONTROL row, created by SP_ONBOARD_COUNTRIES (never hand-written)
+CREATE TABLE COUNTRY.TABLE_TEMPLATE LIKE CORE.MEMBER_MASTER;
+CREATE TABLE IF NOT EXISTS COUNTRY.TABLE_INDIA LIKE COUNTRY.TABLE_TEMPLATE;
+ALTER TABLE COUNTRY.TABLE_INDIA DROP CLUSTERING KEY;   -- one country per table; add CLUSTER BY (FEED_DATE) past ~1 TB
 
 CREATE TABLE CORE.REDEMPTION (TXN_ID VARCHAR(50) PRIMARY KEY, MEMBER_ID VARCHAR(18),
   TXN_DATE DATE, PARTNER VARCHAR(100), MILES_REDEEMED NUMBER(12,0), STATUS VARCHAR(20),
-  FEED_DATE DATE, UPDATED_AT TIMESTAMP_NTZ) CLUSTER BY (TXN_DATE);
+  FEED_DATE DATE, LAST_RUN_ID STRING, UPDATED_AT TIMESTAMP_NTZ) CLUSTER BY (TXN_DATE);
 ```
 Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logic and checked by `DQ-6`.
 
@@ -288,7 +614,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 ### FR-1 Ingest member file to RAW
 - Parse by header names; store every line (H, D, others) with lineage. Never reject at this layer.
 - Production: one batch `COPY INTO RAW.MEMBER_PROFILE_RAW FROM @RAW.LANDING/members/feed_date=YYYYMMDD/` per run, executed by task `T_LOAD_MEMBERS` (ADR-003, ADR-005). COPY INTO's own load history also skips files already loaded in the last 64 days.
-- Skip a file already in `AUDIT.LOAD_LOG` with status `SUCCEEDED` and the same checksum (idempotency).
+- Register each file in `CTL.FILE_REGISTRY` first and skip a file whose checksum is already `LOADED` (idempotency, FR-14).
 - **AC:** Given the 5-row sample file, When ingested, Then RAW has 5 `D` rows + 1 `H` row, each with `SOURCE_LINE_NO`. Re-ingesting the same file adds 0 rows and logs `SKIPPED`.
 
 ### FR-2 Ingest JSON feed to RAW
@@ -298,7 +624,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 ### FR-3 Standardise and type into STAGING
 - Trim whitespace; empty string and literal `NULL`/`null` → SQL NULL.
 - Dates: `YYYYMMDD` for Enrollment/Last Flight; DOB `MMDDYYYY`, left-padding to 8 digits if 7 (`3051985` → `03051985`). Use `TRY_TO_DATE`; an unparsable date becomes NULL + a DQ outcome (see §7).
-- Country: map `COUNTRY_RAW` (upper-cased) through `REF.COUNTRY.ALIASES` → `COUNTRY_CODE` (`AU`→`AUS`, `PHIL`→`PHL`, `IND`→`IND`).
+- Country: map `COUNTRY_RAW` (upper-cased) through `CTL.COUNTRY_CONTROL.ALIASES` → `COUNTRY_CODE` (`AU`→`AUS`, `PHIL`→`PHL`, `IND`→`IND`).
 - Member ID: keep as string, trimmed. Do **not** cast to number.
 - **AC:** `|D|Mateo|...|PHIL|...` → `COUNTRY_CODE='PHL'`; `|D|Jacob|...|AU|...` → `'AUS'`; DOB `03051985` → `1985-03-05`.
 
@@ -320,7 +646,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - **AC:** Member 223457 in USA on day 1 and in IND (later flight date) on day 2 → master has 1 row, `COUNTRY_CODE='IND'`, `PREVIOUS_COUNTRY_CODE='USA'`. A day-3 file with an *older* flight date for the same member in CAN does not change the master.
 
 ### FR-7 Route to country tables
-- Country tables are generated from `REF.COUNTRY` (Python renders DDL from a Jinja/string template; or one Snowflake stored procedure loops over REF.COUNTRY).
+- Country tables are listed in `CTL.COUNTRY_CONTROL` and created from `COUNTRY.TABLE_TEMPLATE` by `SP_ONBOARD_COUNTRIES` (locally: Python renders the DDL). Only **enabled** countries are routed to (FR-16).
 - For members changed in this run: `DELETE` from every country table where `MEMBER_ID` in changed set and `COUNTRY_CODE` ≠ new country; `MERGE` into the new country's table.
 - Invariant: a member exists in **at most one** country table, and the country tables together equal `MEMBER_MASTER` minus members with unknown country.
 - **AC:** After the AC of FR-6, `TABLE_USA` has no 223457 and `TABLE_INDIA` has it. `SELECT member_id FROM (UNION ALL of all country tables) GROUP BY 1 HAVING COUNT(*)>1` returns 0 rows.
@@ -346,9 +672,39 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - `skypoints report` prints the run summary and per-country counts.
 - `skypoints reset` drops the local DB (demo only).
 
+### FR-12 Load control (§3.2)
+- `SP_RUN_LOAD(mode, from_date, to_date, country_code, force_reload, dry_run)` queues a `CTL.RUN_REQUEST` and starts the DAG. Modes `INCREMENTAL` (from `CTL.FEED_WATERMARK`), `RANGE`, `FULL` (build tables + `SWAP`). `SP_RERUN(d)` = `SP_RUN_LOAD('RANGE', d, d)`.
+- The watermark advances only after a successful, non-dry `INCREMENTAL` run, and never backwards.
+- **AC:** Watermark 2024-01-14 and files for 01-15 and 01-16 → one INCREMENTAL run processes both dates and the watermark ends at 01-16. A `RANGE` 01-15..01-15 run twice gives identical CORE and country tables. A dry run writes `CTL.STEP_LOG` rows with status `DRY_RUN` and changes no CORE/COUNTRY row, watermark or table list. A `RANGE` with `country_code => 'PHL'` publishes only PHL rows.
+
+### FR-13 Run and step audit
+- Every run has one `CTL.PIPELINE_RUN` row (mode, range, status, requested by, trigger, times, totals, warehouse size, snapshot) and one `CTL.STEP_LOG` row per step with rows read / inserted / updated / deleted / rejected / held and the `QUERY_ID`.
+- **AC:** After a successful run, the sum of `ROWS_INSERTED + ROWS_UPDATED` of the master step equals the master rows with `LAST_RUN_ID = run`. A failed step leaves the run `FAILED` with `ERROR_MESSAGE` set, written by the finalizer.
+
+### FR-14 File registry
+- Every file is registered in `CTL.FILE_REGISTRY` before COPY, with checksum and the expected row count from the `H` header (or trailer/manifest, Q-21). Same checksum already `LOADED` → `DUPLICATE`, not loaded. Same name with a new checksum → held as a re-send with an alert, unless `RANGE` + `force_reload`.
+- **AC:** Dropping the same file twice (also under a new name) loads it once and logs `DUPLICATE`. A header count of 5 with 4 `D` lines fails DQ-12.
+
+### FR-15 Rejects and thresholds
+- Every rejected row lands in `STG.REJECTS` with `REASON_CODE` = DQ rule id and its raw content; the run continues. `CTL.DQ_THRESHOLD` sets a soft (warn) and a hard (fail) reject % per feed, optionally per country or rule.
+- **AC:** 1 bad row in 1,000 with a 1% hard limit → run succeeds, 1 reject. 20 bad rows in 1,000 → DQ-29, the gate fails, nothing is published.
+
+### FR-16 Country control, auto-onboarding and on/off (§3.4)
+- `CTL.COUNTRY_CONTROL` lists every country table with its aliases and an `IS_ENABLED` switch. A new **valid ISO** country is registered and its table created automatically in the publish phase; a non-ISO code is rejected (DQ-9).
+- `SP_SET_COUNTRY_ENABLED(code, flag, until_date, reason)`. Disabled ⇒ rows for that country are `HELD` in STG; members leaving it are still removed from its table. Re-enabling queues a country-filtered `RANGE` that publishes the held rows.
+- **AC:** A row with country `NZL` (not configured) → `TABLE_NEW_ZEALAND` exists, is in `CTL.COUNTRY_CONTROL` with `AUTO_CREATED = TRUE`, and holds the member. Country `XYZ` → reject DQ-9, no table. With `PHL` disabled, a PHL row is `HELD` and `TABLE_PHILIPPINES` is unchanged; after re-enable the member appears in it. Reconciliation includes held rows.
+
+### FR-17 Retention, snapshots and rollback (§3.5)
+- Schemas are created with the retention in §3.5. `FULL` and `RANGE` runs take zero-copy clones of `MEMBER_MASTER`, `REDEMPTION` and every country table first, registered in `CTL.SNAPSHOT_REGISTRY` and dropped after `SNAPSHOT_KEEP_DAYS`. `SP_ROLLBACK_RUN(run_id)` swaps them back. RAW rows older than `RAW_KEEP_DAYS` are purged.
+- **AC (Snowflake, documented; DuckDB: file copy):** after a `FULL` run, `SP_ROLLBACK_RUN` restores the previous row counts and sets the run to `ROLLED_BACK`.
+
+### FR-18 Notifications (§3.7)
+- One run summary email per run (success, failure, dry run) with the sections in §3.7 and status ✅ / ⚠ / ❌. Immediate alerts only for: run failed or blocked, files missing at the cut-off, run overdue, cost spike. Alerts are deduplicated through `CTL.ALERT_LOG` and send a recovery notice.
+- **AC:** A run with one soft-limit breach gets subject `⚠`; a failed gate gets `❌` and one immediate `RUN_FAILED` alert; the same missing-files condition checked four times in an hour sends one alert, and one recovery notice when files arrive. Locally `skypoints report` prints the same summary.
+
 ## 7. Data validations
 
-Severity: **REJECT** = row excluded from STG/CORE and written to REJECTS; **WARN** = row loaded, issue recorded in `DQ_WARNINGS` and `AUDIT.DQ_RESULTS`; **FAIL_FILE** = whole file rejected, run stops.
+Severity: **REJECT** = row excluded from STG/CORE and written to `STG.REJECTS` with the rule id as reason code; **WARN** = row loaded, issue recorded in `DQ_WARNINGS` and `CTL.DQ_RESULTS`; **FAIL_FILE** = whole file rejected, run stops.
 
 | ID | Check | Severity | Triggered by sample? |
 |---|---|---|---|
@@ -360,10 +716,10 @@ Severity: **REJECT** = row excluded from STG/CORE and written to REJECTS; **WARN
 | DQ-6 | Key uniqueness: one row per `MEMBER_ID` in master and in each country table (post-load assertion) | FAIL run | |
 | DQ-7 | Duplicate `MEMBER_ID` within the same file (resolved by latest-wins, but counted) | WARN | |
 | DQ-8 | Same `MEMBER_ID` with different `MEMBER_NAME` across records | WARN | |
-| DQ-9 | Country maps to a known ISO code via REF.COUNTRY | REJECT→quarantine | `PHIL`, `AU` map via alias; unknown codes rejected |
+| DQ-9 | Country maps to a configured country via `CTL.COUNTRY_CONTROL` aliases, or is a valid ISO code (then auto-onboarded, DQ-27) | REJECT→quarantine | `PHIL`, `AU` map via alias; non-ISO codes rejected |
 | DQ-10 | Optional dates (Last Flight, DOB) parse if present | WARN (set NULL) | AUS DOB `NULL` |
 | DQ-11 | Record type ∈ {H, D, T} | REJECT line | |
-| DQ-12 | Exactly one header, first line; trailer count = detail count if trailer exists | FAIL_FILE | |
+| DQ-12 | Exactly one header, first line; record count in the `H` header / trailer / manifest (if present, Q-21) = `D` lines received, stored in `CTL.FILE_REGISTRY.EXPECTED_ROWS` | FAIL_FILE | |
 | DQ-13 | Header contains all mandatory columns | FAIL_FILE | |
 | DQ-14 | Field count of each D row = header field count | REJECT | |
 | DQ-15 | Date logic: DOB < Enrollment ≤ Last Flight ≤ Feed date; no future dates | WARN | |
@@ -376,24 +732,31 @@ Severity: **REJECT** = row excluded from STG/CORE and written to REJECTS; **WARN
 | DQ-22 | `txn_id` unique within a feed | WARN (latest wins) | |
 | DQ-23 | `txn_date` ≤ `feed_date` | WARN | |
 | DQ-24 | Redemption `member_id` exists in master (orphan check) | WARN | |
-| DQ-25 | Reconciliation: received = loaded + rejected per file | FAIL run | |
+| DQ-25 | Reconciliation: received = loaded + rejected + held per file | FAIL run | |
 | DQ-26 | Optional non-mandatory columns preserved: STG null-rate per column vs RAW (catches the Agent_Name loss seen in the staging sample) | WARN | Agent_Name blank in 4/5 staging rows |
 
-Rules live in code as small, individually tested functions or SQL snippets registered in one place (`dq/rules.py`), each with `rule_id`, `severity`, `description`.
+| DQ-27 | New valid ISO country auto-onboarded (table created) | WARN (in summary) | |
+| DQ-28 | File already loaded (same checksum) or re-sent with a new checksum | SKIP + WARN / alert | |
+| DQ-29 | Reject rate above the soft / hard limit in `CTL.DQ_THRESHOLD` | WARN / FAIL run | |
+| DQ-30 | Volume per feed or country deviates more than `VOLUME_DEVIATION_PCT` from the 7-day average | WARN (in summary) | |
+
+Rules live in code as small, individually tested functions or SQL snippets registered in one place (`dq/rules.py`), each with `rule_id`, `severity`, `description`, and are mirrored in `CTL.DQ_RULE` so a reason code in `STG.REJECTS` always has a description.
 
 ## 8. Non-functional requirements
 
 | ID | Requirement | How |
 |---|---|---|
-| NFR-1 Scale | Billions of rows/day | Daily batch `COPY INTO` (pattern-matched to the day's `feed_date` path, `ON_ERROR = CONTINUE` into RAW strings) from many compressed files (100–250 MB each) in parallel; set-based SQL only, no row-by-row Python in prod; clustering by `FEED_DATE`/`COUNTRY_CODE`; warehouse sized per run; multi-cluster for concurrency |
+| NFR-1 Scale | Billions of rows/day | Daily batch `COPY INTO` (only the run's `feed_date` folders, `ON_ERROR = CONTINUE` into RAW strings) from many compressed files (100–250 MB each) in parallel; set-based SQL only, no row-by-row Python in prod; partition-aware steps and `CLUSTER BY (COUNTRY_CODE, FEED_DATE)` on large tables; warehouse sized per mode (§3.6) |
 | NFR-2 Incremental | Cost ∝ daily volume | Only the day's RAW partition is processed; MERGE touches only changed members (`RECORD_HASH`); no full rebuilds |
-| NFR-3 Idempotent | Safe re-runs | File checksum in LOAD_LOG; MERGE (not INSERT) into CORE; per-run `LOAD_ID`; deterministic `as_of` = feed date |
-| NFR-4 Observability | Explain every number | LOAD_LOG, DQ_RESULTS, run summary, structured logs (JSON) |
+| NFR-3 Idempotent | Safe re-runs | File checksum in `CTL.FILE_REGISTRY`; MERGE (not INSERT) into CORE; per-run `RUN_ID`; deterministic `as_of` = feed date |
+| NFR-4 Observability | Explain every number | `CTL.PIPELINE_RUN`, `STEP_LOG`, `FILE_REGISTRY`, `DQ_RESULTS`, run summary email, structured logs (JSON) |
 | NFR-5 Security | PII protected | Role-based access per country schema; masking policy on DOB/name for non-privileged roles (documented) |
 | NFR-6 Quality | Production-grade code | Python 3.11+, type hints, `ruff` lint+format, `pytest` with ≥ 90% line coverage on `src/`, small pure functions, no hardcoded country names |
-| NFR-7 Config | No code change for a new country | Add a row to `config/countries.yaml` / `REF.COUNTRY` → table auto-created next run |
+| NFR-7 Config | No code change for a new country | Valid ISO countries are onboarded automatically; aliases and the on/off switch live in `CTL.COUNTRY_CONTROL` (`config/countries.yaml` locally) |
 | NFR-8 Local demo | Runs in < 1 min on a laptop | DuckDB file DB; `make demo` |
 | NFR-9 Perf test | Prove the scale story locally | `scripts/generate_data.py --rows 10_000_000` and a timed run reported in README |
+| NFR-10 Cost | Storage and compute follow the data, not history | Retention per layer (§3.5), RAW purge, expiring snapshots, warehouse back to base size after every run, Resource Monitor |
+| NFR-11 Operability | An on-call engineer can see, re-run, pause and undo | `SP_RUN_LOAD` modes and dry run, country switch, `SP_ROLLBACK_RUN`, run summary email and immediate alerts (§3.2–§3.7) |
 
 ## 9. Repository structure (to be built)
 
@@ -403,15 +766,16 @@ skypoints-pipeline/
 ├── docs/  BRD.md  PRD.md  QUESTIONS.md  DECISIONS.md  source/assignment.pdf
 ├── config/ countries.yaml  tiers.yaml  pipeline.yaml
 ├── sql/
-│   ├── snowflake/  00_schemas.sql 01_raw.sql 02_staging.sql 03_rejects_audit_ref.sql
-│   │               04_core.sql 05_country_tables.sql.j2 10_load_raw.sql 20_stage.sql
-│   │               30_dq.sql 40_merge_master.sql 50_route_country.sql 60_redemptions.sql 70_views.sql 90_tasks.sql
+│   ├── snowflake/  00_schemas.sql 01_raw.sql 02_staging.sql 03_ctl.sql 04_core.sql 05_country.sql
+│   │               10_load_raw.sql 20_stage.sql 30_dq.sql 40_merge_master.sql 50_route_country.sql
+│   │               60_redemptions.sql 70_views.sql 90_tasks.sql 91_run_load.sql 92_notifications.sql 95_retention.sql
 │   └── duckdb/     (same names, DuckDB dialect, executed by tests and demo)
 ├── src/skypoints/
 │   ├── cli.py  config.py  pipeline.py (orchestrates steps)
 │   ├── ingest/ flat_file.py  json_feed.py  excel_adapter.py
 │   ├── transform/ standardise.py  derive.py  latest_wins.py  route.py
 │   ├── dq/ rules.py  runner.py
+│   ├── control/ runs.py  file_registry.py  countries.py  summary.py   (CTL tables, load modes, run summary)
 │   └── db.py (thin engine wrapper: DuckDB now, Snowflake connector pluggable)
 ├── tests/
 │   ├── unit/ (pure functions: date parsing, age, stale, country mapping, each DQ rule)
@@ -427,7 +791,8 @@ skypoints-pipeline/
 - **Integration** (DuckDB in-memory): sample file → expected rows per country table; two-day move scenario; re-run idempotency; JSON flatten + status update; orphan redemptions; reconciliation.
 - **Golden test**: the exact sample in the assignment → expected `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES`, `TABLE_CANADA`, `TABLE_AUSTRALIA` contents and DQ warnings (IDs `22345`, `2256`).
 - **Excel fixtures**: AUS/IND/USA via adapter → `Mike` ends in AUS only (latest flight 2022-08-01); Jonnathan rejected (DQ-3); AUS Mike DOB NULL → AGE NULL.
-- **Property-style**: random valid rows never land in more than one country table.
+- **Property-style**: random valid rows never land in more than one country table; a `RANGE` over any window gives the same master as processing the days one by one (latest-wins is order independent).
+- **Operability** (DuckDB): INCREMENTAL catch-up of two days and watermark; RANGE idempotency; dry run changes nothing; duplicate file skipped; reject threshold fails the gate; new ISO country onboarded, non-ISO rejected; disabled country held then replayed; run summary status ✅/⚠/❌ and alert dedupe.
 - Test names reference requirement IDs. CI command: `make test` (ruff + pytest + coverage).
 
 ## 11. Milestones (= commit plan, small incremental commits)
@@ -444,6 +809,12 @@ skypoints-pipeline/
 10. Join view + run summary + reconciliation — FR-9, FR-10, DQ-25. *(commit)*
 11. Snowflake SQL deliverables mirrored from DuckDB SQL. *(commit)*
 12. CLI demo, Excel adapter, data generator, perf numbers, README polish. *(commits)*
+13. Control tables, run/step audit and file registry — FR-13, FR-14, DQ-28. *(commits)*
+14. `STG.REJECTS` + thresholds — FR-15, DQ-29. *(commit)*
+15. Load modes, watermark and dry run — FR-12. *(commits)*
+16. Country control: auto-onboarding and on/off — FR-16, DQ-27. *(commits)*
+17. Run summary and alerts — FR-18, DQ-30. *(commit)*
+18. Snowflake ops SQL: retention, snapshots, rollback, warehouse sizing, alerts — FR-17, §3.5–§3.7. *(commit)*
 
 ## 12. Assumptions, gray areas, open questions
 
@@ -463,4 +834,9 @@ Kept in one place: **[QUESTIONS.md](QUESTIONS.md)**. Short version of the assump
 | A-10 | Same `txn_id` later in time = status update; latest feed wins. |
 | A-11 | Daily files are full-or-delta snapshots of changed members (pipeline works for both because of MERGE). |
 | A-12 | The Excel files are extra test fixtures for country-specific sources, not production inputs. |
-| A-13 | Country table name = `TABLE_<COUNTRY_NAME>` upper case (`TABLE_INDIA`), driven by REF.COUNTRY. |
+| A-13 | Country table name = `TABLE_<COUNTRY_NAME>` upper case (`TABLE_INDIA`), driven by `CTL.COUNTRY_CONTROL`. |
+| A-20 | A country code that is a valid ISO-3166 code but not yet configured is a **new country** to onboard automatically; anything else is a data error. |
+| A-21 | Snowflake **Enterprise** edition (Time Travel above 1 day). On Standard, CORE/COUNTRY get 1 day and rollback relies on snapshots only. |
+| A-22 | The source can add a record count to the `H` header (or a trailer / manifest file) so files can be reconciled; until it does, `EXPECTED_ROWS` is NULL and reconciliation uses received = loaded + rejected + held. |
+| A-23 | Disabling a country holds its incoming rows (replayed on re-enable) rather than discarding them. |
+| A-24 | Notification thresholds (cut-off time, SLA, credit quota, ±30% volume) are placeholders to agree with operations. |
