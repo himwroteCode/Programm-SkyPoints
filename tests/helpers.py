@@ -49,3 +49,15 @@ def rows(con, sql: str, params=None) -> list[dict]:
     cur = con.execute(sql, params or {})
     names = [d[0] for d in cur.description]
     return [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
+
+
+def run_and_publish(con, config, files, run_id: str):
+    """run_members + Gold publish + ageing refresh, then every invariant must hold."""
+    from skypoints.dq.invariants import check_invariants
+    from skypoints.transform.publish_gold import publish_gold
+
+    merge = run_members(con, config, files, run_id)
+    stats = publish_gold(con, run_id, config)
+    failures = check_invariants(con, config)
+    assert failures == {}, failures
+    return merge, stats
