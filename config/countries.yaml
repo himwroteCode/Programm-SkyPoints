@@ -1,0 +1,28 @@
+# Country routing. One Gold table per entry. Aliases are matched on the upper-cased, trimmed Country value.
+# Locally this file seeds CTL.COUNTRY_CONTROL; in production the table is the source of truth.
+countries:
+  - code: USA
+    name: United States
+    table: TABLE_USA
+    aliases: [US, USA, UNITED STATES]
+    enabled: true
+  - code: IND
+    name: India
+    table: TABLE_INDIA
+    aliases: [IN, IND, INDIA]
+    enabled: true
+  - code: PHL
+    name: Philippines
+    table: TABLE_PHILIPPINES
+    aliases: [PH, PHL, PHIL, PHILIPPINES]
+    enabled: true
+  - code: CAN
+    name: Canada
+    table: TABLE_CANADA
+    aliases: [CA, CAN, CANADA]
+    enabled: true
+  - code: AUS
+    name: Australia
+    table: TABLE_AUSTRALIA
+    aliases: [AU, AUS, AUSTRALIA]
+    enabled: true

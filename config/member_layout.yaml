@@ -1,0 +1,85 @@
+# Member profile flat file: the column table of the interface specification.
+# Columns are mapped by header name (any of `headers`), never by position, so a file with or
+# without Post_Code parses the same way. Formats are per column (DOB differs from the other dates).
+feed: MEMBER
+delimiter: "|"
+file_name_pattern: '^members_(?P<feed_date>\d{8})_(?P<file_ts>\d{8})\.txt$'
+record_types:
+  header: H
+  detail: D
+  trailer: T
+columns:
+  - name: MEMBER_NAME
+    headers: [Member_Name, Member Name, Name]
+    position: 1
+    type: VARCHAR
+    length: 255
+    mandatory: true
+    spec_key: true          # the specification marks Member Name as the key column (checked by DQ-31)
+    null_rule: DQ-1
+  - name: MEMBER_ID
+    headers: [Member_Id, Member ID, Mem_Id]
+    position: 2
+    type: VARCHAR
+    length: 18
+    mandatory: true
+    business_key: true      # A-1: Member ID is the business key
+    null_rule: DQ-2
+  - name: ENROLLMENT_DATE
+    headers: [Enrollment_Date, Enrollment Date, Enroll_Dt]
+    position: 3
+    type: DATE
+    format: YYYYMMDD
+    length: 8
+    mandatory: true
+    null_rule: DQ-3
+  - name: LAST_FLIGHT_DATE
+    headers: [Last_Flight_Date, Last Flight Date, Flight_Dt]
+    position: 4
+    type: DATE
+    format: YYYYMMDD
+    length: 8
+    mandatory: false
+  - name: TIER_CODE
+    headers: [Tier_Code, Tier Code, TIER]
+    position: 5
+    type: CHAR
+    length: 5
+    mandatory: false
+  - name: AGENT_NAME
+    headers: [Agent_Name, Agent Name]
+    position: 6
+    type: VARCHAR
+    length: 255
+    mandatory: false
+  - name: STATE
+    headers: [State]
+    position: 7
+    type: CHAR
+    length: 5
+    mandatory: false
+  - name: COUNTRY
+    headers: [Country, County]
+    position: 8
+    type: CHAR
+    length: 5
+    mandatory: false        # not mandatory in the specification, yet it drives routing (DQ-9)
+  - name: POST_CODE
+    headers: [Post_Code, Post Code, PostCode]
+    position: 9
+    type: VARCHAR           # INT in the specification; kept as a string (A-5)
+    length: 10
+    mandatory: false
+  - name: DOB
+    headers: [DOB, Date_Of_Birth, Date of Birth]
+    position: 10
+    type: DATE
+    format: MMDDYYYY        # A-3; guarded by DQ-32
+    length: 8
+    mandatory: false
+  - name: IS_ACTIVE
+    headers: [Is_Active, Active Member, FLAG]
+    position: 11
+    type: CHAR
+    length: 1
+    mandatory: false

@@ -1,0 +1,14 @@
+# Business parameters. Nothing here is hardcoded in SQL or Python.
+stale_after_days: 90            # FR-5: Stale_Member = 'Y' when days since last flight > this
+member_id_length: 6             # DQ-5: expected Member ID length
+active_flags: [A, I]            # DQ-18
+tiers: [GLD, SLV, PLT]          # DQ-17 (REF.TIER)
+min_age: 0                      # DQ-16
+max_age: 120                    # DQ-16
+dob_format_fail_pct: 0.1        # DQ-32: % of DOBs whose first pair > 12 that fails the file
+redemption_statuses: [PENDING, COMPLETED, CANCELLED, FAILED]   # DQ-21
+final_statuses: [COMPLETED, CANCELLED, FAILED]                 # DQ-35
+reject_threshold:               # DQ-29, per feed
+  soft_pct: 0.5
+  max_pct: 1.0
+  min_rows: 1000                # below this many rows the hard limit is not applied
