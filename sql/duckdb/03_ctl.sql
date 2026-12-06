@@ -55,3 +55,37 @@ CREATE TABLE IF NOT EXISTS CTL.TABLE_STATS (
     STALE_PCT       DECIMAL(5, 2),
     CAPTURED_AT     TIMESTAMP
 );
+
+-- One row per pipeline run.
+CREATE TABLE IF NOT EXISTS CTL.PIPELINE_RUN (
+    RUN_ID          VARCHAR PRIMARY KEY,
+    FROM_FEED_DATE  DATE,
+    TO_FEED_DATE    DATE,
+    STATUS          VARCHAR,             -- RUNNING / SUCCEEDED / FAILED
+    SUMMARY_STATUS  VARCHAR,             -- OK / WARN / CRITICAL
+    ROWS_RECEIVED   BIGINT,
+    ROWS_LOADED     BIGINT,
+    ROWS_REJECTED   BIGINT,
+    ROWS_HELD       BIGINT,
+    NEW_VERSIONS    BIGINT,
+    MEMBERS_MOVED   BIGINT,
+    STARTED_AT      TIMESTAMP,
+    ENDED_AT        TIMESTAMP,
+    ERROR_MESSAGE   VARCHAR
+);
+
+-- Every file seen, with its checksum: the same content is loaded once (FR-14, DQ-28).
+CREATE TABLE IF NOT EXISTS CTL.FILE_REGISTRY (
+    FILE_ID        VARCHAR,
+    FEED_TYPE      VARCHAR,              -- MEMBER / REDEMPTION
+    FILE_NAME      VARCHAR,
+    FEED_DATE      DATE,
+    FILE_SIZE      BIGINT,
+    CHECKSUM       VARCHAR,              -- MD5 of the content
+    EXPECTED_ROWS  BIGINT,               -- from the trailer, when present
+    ROWS_RECEIVED  BIGINT,
+    STATUS         VARCHAR,              -- REGISTERED / LOADED / DUPLICATE / FAILED
+    DETAIL         VARCHAR,
+    RUN_ID         VARCHAR,
+    REGISTERED_AT  TIMESTAMP
+);
