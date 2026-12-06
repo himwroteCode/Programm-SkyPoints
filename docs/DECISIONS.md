@@ -31,7 +31,7 @@ Short records of the design decisions, so the reasoning behind the design stays 
   - COPY INTO keeps 64 days of load history and skips files already loaded; together with the checksums in `CTL.FILE_REGISTRY` (was `AUDIT.LOAD_LOG`; see ADR-007) this gives idempotent re-runs.
   - Easy to run locally and to backfill (re-run any `feed_date`).
 - **Fallback — Snowpipe auto-ingest:** switch if the Source System starts sending files throughout the day and must be queryable within minutes. Azure Event Grid notifications (via a Snowflake notification integration) trigger Snowpipe, which loads each file into the same RAW tables as it lands. The downstream steps then run on a schedule or via Streams + Tasks over newly arrived RAW rows. **Only the landing step changes; RAW onwards is identical.**
-- **Open point:** how the root task knows the day's files are complete (a `_SUCCESS`/control file, an expected file count, or a fixed cut-off time). Asked in QUESTIONS.md Q-14/Q-16.
+- **Resolved (ADR-012):** the run is started by file-arrival events, and a day is complete when both feeds have their `_SUCCESS` marker (fallback: configured file count plus a quiet period). The daily CRON run stays as a safety net at the cut-off.
 
 ## ADR-004 — Azure Blob Storage landing zone, read by Snowflake through an external stage
 
@@ -46,7 +46,7 @@ Short records of the design decisions, so the reasoning behind the design stays 
   - Blob lifecycle rules handle retention: after a successful run files move to `processed/`, go to the cool tier, then are deleted after the agreed retention.
 - **Alternatives:** AWS S3 or GCS work the same way (only the stage URL and integration change). Snowflake internal stage (`PUT`) was rejected: it needs a client to upload billions of rows a day and couples the source to Snowflake.
 - **Local runtime:** DuckDB reads `data/landing/` with the same folder layout, so only the base path differs.
-- **Snowpipe fallback (ADR-003):** would use Azure Event Grid → storage queue → Snowflake notification integration.
+- **Event notifications (ADR-012):** Azure Event Grid → Storage Queue → Snowflake notification integration keeps the stage's directory table current and starts the run. The Snowpipe fallback (ADR-003) would reuse the same pattern.
 
 ## ADR-005 — Snowflake Tasks as the scheduler and orchestrator
 
@@ -61,6 +61,7 @@ Short records of the design decisions, so the reasoning behind the design stays 
 - **Alternatives:** Airflow or Azure Data Factory. Worth it only if the pipeline must coordinate systems outside Snowflake (e.g. waiting on the Source System's API or running non-SQL jobs). Not needed here.
 - **Consequences:** Pipeline SQL must be deployable as stored procedures; tasks are created suspended and resumed as a deployment step. The local runtime uses the Python CLI to run the same steps in order.
 - **Update (ADR-006):** manual re-runs now go through `SP_RUN_LOAD`, which queues a `CTL.RUN_REQUEST` that the root task picks up; `SP_RERUN` remains as a wrapper. `AUDIT.RUN_CONTROL` is replaced by `CTL.RUN_REQUEST` + `CTL.PIPELINE_RUN`.
+- **Update (ADR-012):** the root task is normally started by the triggered task `T_FILE_ARRIVAL` when the day's files are complete; its CRON schedule moves to the cut-off time and acts as a safety net.
 
 ## ADR-006 — One load entry point with INCREMENTAL, RANGE and FULL modes, plus a dry run
 
@@ -111,3 +112,17 @@ Short records of the design decisions, so the reasoning behind the design stays 
 - **Why:** One email answers "did last night's run work, and is anything drifting?" at a glance. The missing-files and overdue alerts exist because no run means no summary, and silence must never look like success.
 - **Alternatives:** Slack/Teams or PagerDuty via a webhook notification integration: a new `CHANNEL` value, same tables.
 - **Consequences:** Thresholds (cut-off, SLA, credit quota, volume %) must be agreed with operations (Q-22). The summary is built from the CTL tables, so it is only as good as the step logging (ADR-007).
+
+## ADR-012 — Event-driven start: Event Grid → Storage Queue → notification integration → auto-refreshed stage → triggered task
+
+- **Status:** Accepted (2026-12-06)
+- **Context:** With only a CRON root task, the run either starts too early (files not complete, nothing to do) or too late (country tables ready hours after the files landed), and the stage's directory table is only as fresh as the last manual `ALTER STAGE ... REFRESH`. When the day's files are complete was also an open point (ADR-003, Q-14).
+- **Decision:** An **Azure Event Grid** subscription on the landing storage account, filtered to `BlobCreated` / `BlobDeleted` under `members/` and `redemptions/` (not `processed/`), sends events to an **Azure Storage Queue**. A Snowflake **notification integration** (`TYPE = QUEUE`, `NOTIFICATION_PROVIDER = AZURE_STORAGE_QUEUE`) reads it; its service principal gets *Storage Queue Data Contributor* on the queue. The external stage has `DIRECTORY = (ENABLE = TRUE, AUTO_REFRESH = TRUE, NOTIFICATION_INTEGRATION = ...)`. A **stream on the directory table** feeds a **triggered task** `T_FILE_ARRIVAL` (`WHEN SYSTEM$STREAM_HAS_DATA`, serverless), which registers the files in `CTL.FILE_REGISTRY` and, when both feeds of a `feed_date` have their `_SUCCESS` marker (fallback: expected file count from config plus a quiet period), queues an `INCREMENTAL` request and runs `EXECUTE TASK T_ROOT_DAILY`. The existing batch `COPY INTO` DAG (ADR-003, ADR-005) is unchanged. `T_ROOT_DAILY` keeps a CRON schedule **at the cut-off as a safety net**: it refreshes the directory itself, loads any complete day an event missed, and otherwise leaves the `FILES_MISSING` alert to fire (ADR-011).
+- **Why:**
+  - Country tables are ready as soon as the source is done, not at a fixed guess, with no polling cost: the triggered task runs only when files arrive.
+  - The directory table (file names, sizes, MD5) is always current, which the file registry and the completeness check rely on.
+  - No secrets anywhere: Azure consent + RBAC for the queue, as for the storage integration.
+  - Still one batch run per day, so reconciliation, the DQ gate and the summary email work as before; a partial day is never loaded.
+  - The same Event Grid → queue → notification integration pattern is what Snowpipe auto-ingest needs, so the fallback in ADR-003 becomes a small change (a pipe with its own queue and integration; Snowflake advises one integration per queue).
+- **Alternatives:** CRON only (simple, but late or wasted runs and a stale directory); polling `LIST @stage` every few minutes (costs warehouse time all day, and listing slows down as the container grows); Snowpipe for loading (per-file loads, no single daily reconciliation; kept as the fallback).
+- **Consequences:** Needs the Event Grid resource provider, a GPv2 account for the queue and the same Azure region for storage, queue and Snowflake (A-26). The Source System must write a `_SUCCESS` marker last (A-25, Q-14). Events can be missed or duplicated, so the arrival procedure is idempotent and the cut-off run plus `RUN_OVERDUE` / `FILES_MISSING` alerts cover gaps. Locally there are no events: runs are started by hand or by `skypoints watch`.

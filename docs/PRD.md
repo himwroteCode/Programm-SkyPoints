@@ -31,11 +31,11 @@ Build an **ELT pipeline** that ingests two daily feeds (pipe-delimited member pr
 - SQL is the primary transformation language (set-based, scales on the warehouse). Python orchestrates, parses config, runs validations and the CLI.
 - Snowflake DDL/DML lives in `sql/snowflake/`. DuckDB equivalents in `sql/duckdb/` are what tests execute. Keep the two dialects as close as possible and note differences in comments.
 - Medallion-style layers: `RAW` (landing, as received) → `STAGING` (typed, standardised, derived, validated) → `CORE` (member master, latest-wins) → `COUNTRY` tables, plus `STG.REJECTS` (quarantine) and the `CTL` schema (run control, audit, file registry, country control; §5.3).
-- **Operability is part of the design, not an afterthought** (§3.2–§3.7): one entry point `SP_RUN_LOAD` with `INCREMENTAL` / `FULL` / `RANGE` modes and a dry run, run and step audit tables, a file registry, a rejects table with thresholds, a country control table with auto-onboarding and an on/off switch per country, warehouse sizing per mode, short Time Travel retention and zero-copy snapshots before big reloads and one run summary email per run plus immediate alerts for urgent events (ADR-006 to ADR-011).
+- **Operability is part of the design, not an afterthought** (§3.2–§3.8): one entry point `SP_RUN_LOAD` with `INCREMENTAL` / `FULL` / `RANGE` modes and a dry run, run and step audit tables, a file registry, a rejects table with thresholds, a country control table with auto-onboarding and an on/off switch per country, warehouse sizing per mode, short Time Travel retention and zero-copy snapshots before big reloads, one run summary email per run plus immediate alerts for urgent events, and an event-driven start as soon as the day's files have landed (ADR-006 to ADR-012).
 
 Why not Spark: Snowflake is the target warehouse; Snowflake scales compute elastically and does the heavy lifting in SQL. Spark is mentioned in the README as an alternative for pre-processing if files ever arrive in a shape Snowflake can't COPY. (ADR-001 in `docs/DECISIONS.md`.)
 
-**Ingestion is a daily batch `COPY INTO`** (ADR-003): a Snowflake Tasks DAG (ADR-005) starts one run per `feed_date` once the day's files are in the stage. Snowpipe auto-ingest is a documented fallback, used only if files arrive continuously and must be loaded within minutes. Only the landing step changes in that case; RAW onwards is identical.
+**Ingestion is a daily batch `COPY INTO`** (ADR-003): a Snowflake Tasks DAG (ADR-005) starts one run per `feed_date` once the day's files are in the stage. The run is **started by events** (ADR-012, §3.8): Azure Event Grid puts a message on a Storage Queue for each new file, a Snowflake notification integration auto-refreshes the stage's directory table, and a triggered task starts the DAG as soon as both feeds' `_SUCCESS` markers are in. A CRON run at the cut-off is the safety net. Snowpipe auto-ingest is a documented fallback, used only if files arrive continuously and must be loaded within minutes. Only the landing step changes in that case; RAW onwards is identical.
 
 **Landing is Azure Blob Storage (ADLS Gen2)** (ADR-004). The interface specification does not say where files live; this is our assumption (A-19). Layout:
 
@@ -55,7 +55,8 @@ CREATE STORAGE INTEGRATION AZ_LANDING_INT TYPE = EXTERNAL_STAGE STORAGE_PROVIDER
   ENABLED = TRUE AZURE_TENANT_ID = '<tenant-id>'
   STORAGE_ALLOWED_LOCATIONS = ('azure://<account>.blob.core.windows.net/skypoints-landing/');
 CREATE STAGE RAW.LANDING URL = 'azure://<account>.blob.core.windows.net/skypoints-landing/'
-  STORAGE_INTEGRATION = AZ_LANDING_INT;
+  STORAGE_INTEGRATION = AZ_LANDING_INT
+  DIRECTORY = (ENABLE = TRUE AUTO_REFRESH = TRUE NOTIFICATION_INTEGRATION = 'AZ_LANDING_EVENTS_INT');  -- §3.8
 CREATE FILE FORMAT RAW.FF_MEMBERS TYPE = CSV FIELD_DELIMITER = '|' SKIP_HEADER = 0 COMPRESSION = AUTO;
 CREATE FILE FORMAT RAW.FF_REDEMPTIONS TYPE = JSON STRIP_OUTER_ARRAY = TRUE COMPRESSION = AUTO;
 ```
@@ -72,7 +73,10 @@ The storage integration's service principal gets the *Storage Blob Data Reader* 
             ▼
  [1] Landing  ── Azure Blob Storage (ADLS Gen2): /members/feed_date=YYYYMMDD/, /redemptions/feed_date=YYYYMMDD/
             │      Snowflake STORAGE INTEGRATION + EXTERNAL STAGE @landing (ADR-004)
-            │      Snowflake Tasks root (CRON) → batch COPY INTO per feed_date (prod) | DuckDB read_csv/read_json (local)
+            │      Event Grid → Storage Queue → NOTIFICATION INTEGRATION → stage directory auto-refresh (ADR-012)
+            │      stream on directory → triggered task T_FILE_ARRIVAL: day complete (_SUCCESS per feed)?
+            │      → Snowflake Tasks root (CRON at cut-off = safety net) → batch COPY INTO per feed_date (prod)
+            │      | DuckDB read_csv/read_json (local)
             │      (fallback: Snowpipe auto-ingest, ADR-003)
             ▼
  [2] RAW layer      RAW.MEMBER_PROFILE_RAW (all VARCHAR + lineage)       TRANSIENT, Time Travel 1 day,
@@ -103,7 +107,8 @@ Orchestration (production): **Snowflake Tasks** (ADR-005), one run per `feed_dat
 
 ```mermaid
 flowchart LR
-    root(["T_ROOT_DAILY - CRON 02:00 UTC - SP_START_RUN: take next CTL.RUN_REQUEST or INCREMENTAL, open CTL.PIPELINE_RUN, size warehouse, snapshot if FULL or RANGE"])
+    arrival(["T_FILE_ARRIVAL - triggered by new files in the stage directory stream - day complete? queue INCREMENTAL request, EXECUTE TASK root"])
+    root(["T_ROOT_DAILY - started by T_FILE_ARRIVAL, or CRON at cut-off as safety net - SP_START_RUN: take next CTL.RUN_REQUEST or INCREMENTAL, open CTL.PIPELINE_RUN, size warehouse, snapshot if FULL or RANGE"])
     loadMembers["T_LOAD_MEMBERS - register files in CTL.FILE_REGISTRY, COPY INTO RAW per feed_date folder"]
     loadRedemptions["T_LOAD_REDEMPTIONS - register files, COPY INTO RAW per feed_date folder"]
     stageTask["T_STAGE - standardise, derive Age and Stale, flatten JSON, mark HELD for disabled countries"]
@@ -113,6 +118,7 @@ flowchart LR
     routeTask["T_ROUTE_COUNTRY - enabled country tables only"]
     finalTask(["T_FINALIZE - always runs - close run, advance watermark, size warehouse down, move files, purge RAW, drop old snapshots, send run summary email"])
 
+    arrival -.->|"EXECUTE TASK"| root
     root --> loadMembers & loadRedemptions
     loadMembers & loadRedemptions --> stageTask
     stageTask --> dqTask
@@ -124,9 +130,10 @@ flowchart LR
 
 **How a run works**
 
-1. `T_ROOT_DAILY` runs on a CRON schedule (`USING CRON 0 2 * * * UTC`, time to be agreed with the Source System). It calls `SP_START_RUN()`, which:
+0. Files land; Event Grid and the notification integration refresh the stage directory; the triggered task `T_FILE_ARRIVAL` registers the files and, once both feeds of a `feed_date` have their `_SUCCESS` marker, queues an `INCREMENTAL` request and runs `EXECUTE TASK T_ROOT_DAILY` (§3.8).
+1. `T_ROOT_DAILY` is started by that event, or by its CRON schedule at the cut-off (`USING CRON 0 3 * * * UTC` = `FILES_CUTOFF_TIME`, to be agreed with the Source System) as a safety net. It calls `SP_START_RUN()`, which:
    - takes the oldest `QUEUED` row from `CTL.RUN_REQUEST` (written by `SP_RUN_LOAD`, §3.2). If there is none, it builds an `INCREMENTAL` request: every complete `feed_date` after `CTL.FEED_WATERMARK`;
-   - checks each day's files are complete in `@RAW.LANDING` (control/`_SUCCESS` file or expected count; see Q-14) and refreshes the stage directory for that path only;
+   - checks each day's files are complete (both feeds' `_SUCCESS` markers, or the configured file count; §3.8). On the CRON path it first refreshes the stage directory for that date's paths, in case an event was missed;
    - opens a `CTL.PIPELINE_RUN` row (`RUN_ID`, mode, date range, country filter, dry-run flag, who requested it, task graph run id) with status `RUNNING`;
    - resizes `WH_PIPELINE` for the mode (§3.6) and, for `FULL` and `RANGE` (not dry runs), takes a zero-copy snapshot of CORE and the country tables (§3.5);
    - passes `RUN_ID` to the children with `SYSTEM$SET_RETURN_VALUE`. Child procedures read the run's parameters from `CTL.PIPELINE_RUN`.
@@ -134,7 +141,7 @@ flowchart LR
 2. The two COPY tasks run **in parallel**. Each reads only the run's `.../feed_date=YYYYMMDD/` folders, after registering every file in `CTL.FILE_REGISTRY` and skipping duplicates (FR-14).
 3. Every child task calls one stored procedure (`CALL SP_STAGE(:run_id)`, ...), so the SQL lives in versioned files, not inside task definitions. Each procedure writes one `CTL.STEP_LOG` row per step (FR-13).
 4. `T_DQ_GATE` raises an error when a blocking rule fails (DQ-6, DQ-25, DQ-29 reject threshold, or a FAIL_FILE rule). Snowflake then **does not run any downstream task**, so nothing bad is published. On success it returns `PUBLISH`, or `DRY_RUN` for a dry run. The publish tasks have `WHEN SYSTEM$GET_PREDECESSOR_RETURN_VALUE('T_DQ_GATE') = 'PUBLISH'`, so a dry run stops here with its preview written (FR-12).
-5. `T_FINALIZE` is a **finalizer task** (`FINALIZE = T_ROOT_DAILY`): it always runs, success or failure. It closes the run in `CTL.PIPELINE_RUN`, advances `CTL.FEED_WATERMARK` (successful non-dry runs only), resizes the warehouse back, moves loaded files to `processed/`, purges RAW rows older than `RAW_KEEP_DAYS`, drops expired snapshots and, last, sends the **run summary email** (§3.7). The root's `ERROR_INTEGRATION` (Azure Event Grid notification integration) sends the immediate failure alert.
+5. `T_FINALIZE` is a **finalizer task** (`FINALIZE = T_ROOT_DAILY`): it always runs, success or failure. It closes the run in `CTL.PIPELINE_RUN`, advances `CTL.FEED_WATERMARK` (successful non-dry runs only), resizes the warehouse back, moves loaded files to `processed/`, purges RAW rows older than `RAW_KEEP_DAYS`, drops expired snapshots, starts the root again if another request is `QUEUED` and, last, sends the **run summary email** (§3.7). The root's `ERROR_INTEGRATION` (Azure Event Grid notification integration) sends the immediate failure alert.
 6. Root task settings: `TASK_AUTO_RETRY_ATTEMPTS = 2`, `SUSPEND_TASK_AFTER_NUM_FAILURES = 3`, `ALLOW_OVERLAPPING_EXECUTION = FALSE` (one run at a time). Tasks run on a dedicated warehouse `WH_PIPELINE` (auto-suspend after the run); serverless tasks are an option.
 
 **Re-running and recovering**
@@ -146,7 +153,7 @@ flowchart LR
 
 **Local equivalent:** the Python CLI (`skypoints run --mode incremental|full|range --from ... --to ... [--dry-run]`) runs the same steps in the same order on DuckDB and writes the same `CTL` tables. It does not imitate the scheduler, warehouse sizing, Time Travel or clones (a snapshot locally is a copy of the DuckDB file).
 
-SQL files: `sql/snowflake/03_ctl.sql` (control tables and seed config), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
+SQL files: `sql/snowflake/03_ctl.sql` (control tables and seed config), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `08_landing_events.sql` (notification integration, stage directory, stream, `T_FILE_ARRIVAL`, `SP_ON_FILES_ARRIVED`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
 
 #### 3.2 Load control: one entry point, three modes, dry run (ADR-006)
 
@@ -212,6 +219,7 @@ WHEN MATCHED AND r.D > w.LAST_FEED_DATE AND :mode = 'INCREMENTAL'
 
 ```sql
 -- Register this run's files from the stage directory (checksum + size), skip duplicates
+-- Normally the directory is already current (auto-refresh, §3.8); this manual refresh is the safety net
 ALTER STAGE RAW.LANDING REFRESH SUBPATH = 'members/feed_date=20240115/';
 MERGE INTO CTL.FILE_REGISTRY f
 USING (SELECT RELATIVE_PATH, SIZE, COALESCE(MD5, ETAG) AS CHECKSUM
@@ -397,6 +405,104 @@ ALTER WAREHOUSE WH_PIPELINE SET RESOURCE_MONITOR = RM_PIPELINE;
 
 The quota, cut-off time, SLA time and volume threshold are placeholders to agree with the business (Q-22).
 
+#### 3.8 Event-driven start: Event Grid → Storage Queue → auto-refreshed stage → triggered task (ADR-012)
+
+The run starts **when the day's files have landed**, not at a guessed clock time. A CRON run at the cut-off stays as a safety net.
+
+```
+Source System writes   members/feed_date=20240115/part-0001.txt.gz … part-0042.txt.gz, then _SUCCESS
+        │  BlobCreated (PutBlob / PutBlockList / FlushWithClose)
+        ▼
+Azure Event Grid subscription  (filter: subject begins with …/blobs/members/ or …/blobs/redemptions/)
+        ▼
+Azure Storage Queue  skypoints-landing-events
+        ▼
+Snowflake NOTIFICATION INTEGRATION AZ_LANDING_EVENTS_INT (TYPE = QUEUE, AZURE_STORAGE_QUEUE)
+        ▼
+@RAW.LANDING directory table auto-refreshes (DIRECTORY = (ENABLE, AUTO_REFRESH))
+        ▼
+Stream RAW.LANDING_FILES_STREAM on the stage → triggered task T_FILE_ARRIVAL (WHEN SYSTEM$STREAM_HAS_DATA)
+        ▼  SP_ON_FILES_ARRIVED: register files in CTL.FILE_REGISTRY, check the feed_date is complete
+        ▼  complete → queue an INCREMENTAL CTL.RUN_REQUEST and EXECUTE TASK T_ROOT_DAILY
+Existing batch DAG (§3.1): COPY INTO per feed_date → STG → DQ gate → CORE → country tables
+```
+
+**When is a day complete?** (resolves the open point of ADR-003 and Q-14) A `feed_date` is complete when **both feeds** have their completion marker:
+1. **Default: a `_SUCCESS` marker** that the Source System writes in `<feed>/feed_date=YYYYMMDD/` **after** its last data file. Optional content: the file count and total record count, which feed `CTL.FILE_REGISTRY.EXPECTED_ROWS` and DQ-12.
+2. **Fallback, if the source cannot write a marker:** the expected file count per feed from `CTL.PIPELINE_CONFIG` (`EXPECTED_FILES_MEMBER`, `EXPECTED_FILES_REDEMPTION`), plus a quiet period (`QUIET_MINUTES`, default 15) with no new file for that date.
+3. **Never** a partial day: until both feeds are complete, nothing is loaded. At the cut-off (`FILES_CUTOFF_TIME`) the CRON safety-net run starts, finds the day incomplete, does nothing, and the `FILES_MISSING` alert (§3.7) fires. Loading a partial day needs a person: `SP_RUN_LOAD('RANGE', d, d)` after checking the files.
+
+**Why events and a batch COPY, not Snowpipe:** the events only *start* the run. Loading stays one batch `COPY INTO` per `feed_date` (ADR-003), so each day is still one `RUN_ID`, one reconciliation and one summary email. The same Event Grid → queue → notification integration pattern is what Snowpipe auto-ingest would use, so switching to the Snowpipe fallback later means adding a pipe (`AUTO_INGEST = TRUE`, with its own queue and integration, because Snowflake advises one notification integration per queue). Nothing after RAW changes.
+
+**Safety nets for missed events:** Event Grid retries delivery for up to 24 hours, and the queue holds messages for 7 days. On top of that:
+- `T_ROOT_DAILY` keeps its CRON schedule at the cut-off and runs `ALTER STAGE RAW.LANDING REFRESH SUBPATH = '<feed>/feed_date=<d>/'` before checking completeness, so a missed event can only delay a run, never skip it.
+- `RUN_OVERDUE` and `FILES_MISSING` alerts (§3.7) catch anything left.
+- If `T_ROOT_DAILY` is still running when a new day completes, the request stays `QUEUED`; `T_FINALIZE` starts the root again when it finds a queued request.
+
+```sql
+-- 1. Azure (once, Azure CLI): queue + Event Grid subscription on the landing storage account
+--    az storage queue create --name skypoints-landing-events --account-name <queue-account>
+--    az eventgrid event-subscription create --source-resource-id <landing-account-id> \
+--      --name skypoints-landing-to-snowflake --endpoint-type storagequeue \
+--      --endpoint <queue-account-id>/queueservices/default/queues/skypoints-landing-events \
+--      --included-event-types Microsoft.Storage.BlobCreated Microsoft.Storage.BlobDeleted \
+--      --advanced-filter data.api stringin CopyBlob PutBlob PutBlockList FlushWithClose DeleteBlob DeleteFile \
+--      --advanced-filter subject stringbeginswith \
+--          /blobServices/default/containers/skypoints-landing/blobs/members/ \
+--          /blobServices/default/containers/skypoints-landing/blobs/redemptions/
+--    (processed/ is excluded: moving loaded files must not trigger runs)
+
+-- 2. Snowflake notification integration on that queue (no keys: Azure consent + RBAC)
+CREATE NOTIFICATION INTEGRATION AZ_LANDING_EVENTS_INT
+  ENABLED = TRUE TYPE = QUEUE NOTIFICATION_PROVIDER = AZURE_STORAGE_QUEUE
+  AZURE_STORAGE_QUEUE_PRIMARY_URI = 'https://<queue-account>.queue.core.windows.net/skypoints-landing-events'
+  AZURE_TENANT_ID = '<tenant-id>';
+-- DESC NOTIFICATION INTEGRATION → open AZURE_CONSENT_URL, then grant the Snowflake service principal
+-- "Storage Queue Data Contributor" on the queue (Message Processor is not enough).
+
+-- 3. Stage with an auto-refreshed directory table (replaces the plain stage in §2)
+CREATE OR REPLACE STAGE RAW.LANDING
+  URL = 'azure://<account>.blob.core.windows.net/skypoints-landing/'
+  STORAGE_INTEGRATION = AZ_LANDING_INT
+  DIRECTORY = (ENABLE = TRUE AUTO_REFRESH = TRUE NOTIFICATION_INTEGRATION = 'AZ_LANDING_EVENTS_INT');
+ALTER STAGE RAW.LANDING REFRESH;            -- one initial refresh after creation
+
+-- 4. Stream on the directory table + triggered task (runs only when files arrive; serverless)
+CREATE STREAM RAW.LANDING_FILES_STREAM ON STAGE RAW.LANDING;
+
+CREATE TASK CTL.T_FILE_ARRIVAL
+  TARGET_COMPLETION_INTERVAL = '5 MINUTES'
+  WHEN SYSTEM$STREAM_HAS_DATA('RAW.LANDING_FILES_STREAM')
+AS CALL CTL.SP_ON_FILES_ARRIVED();
+
+-- SP_ON_FILES_ARRIVED (sketch)
+INSERT INTO CTL.FILE_REGISTRY (FILE_ID, FEED_TYPE, FILE_PATH, FILE_NAME, FEED_DATE, FILE_SIZE, CHECKSUM, STATUS, REGISTERED_AT)
+SELECT UUID_STRING(),
+       IFF(STARTSWITH(RELATIVE_PATH, 'members/'), 'MEMBER', 'REDEMPTION'),
+       RELATIVE_PATH, SPLIT_PART(RELATIVE_PATH, '/', -1),
+       TO_DATE(REGEXP_SUBSTR(RELATIVE_PATH, 'feed_date=(\\d{8})', 1, 1, 'e'), 'YYYYMMDD'),
+       SIZE, COALESCE(MD5, ETAG),
+       IFF(ENDSWITH(RELATIVE_PATH, '/_SUCCESS'), 'MARKER', 'ARRIVED'), CURRENT_TIMESTAMP()
+FROM RAW.LANDING_FILES_STREAM
+WHERE METADATA$ACTION = 'INSERT';             -- consuming the stream in DML advances its offset
+
+-- a feed_date is complete when both feeds have a MARKER (or the configured count + quiet period)
+INSERT INTO CTL.RUN_REQUEST (REQUEST_ID, MODE, FROM_FEED_DATE, TO_FEED_DATE, STATUS, REQUESTED_BY, REQUESTED_AT)
+SELECT UUID_STRING(), 'INCREMENTAL', FEED_DATE, FEED_DATE, 'QUEUED', 'EVENT:T_FILE_ARRIVAL', CURRENT_TIMESTAMP()
+FROM CTL.FILE_REGISTRY
+WHERE STATUS = 'MARKER'
+GROUP BY FEED_DATE
+HAVING COUNT(DISTINCT FEED_TYPE) = 2
+   AND FEED_DATE > (SELECT MIN(LAST_FEED_DATE) FROM CTL.FEED_WATERMARK)
+   AND FEED_DATE NOT IN (SELECT FROM_FEED_DATE FROM CTL.RUN_REQUEST WHERE STATUS IN ('QUEUED', 'PICKED'));
+EXECUTE TASK T_ROOT_DAILY;                    -- only if a request was queued and the root is not running
+
+-- T_ROOT_DAILY keeps a CRON schedule, now at the cut-off, as the safety net
+ALTER TASK T_ROOT_DAILY SET SCHEDULE = 'USING CRON 0 3 * * * UTC';   -- = FILES_CUTOFF_TIME
+```
+
+Locally there are no events: `skypoints run` is started by hand, and `skypoints watch data/landing/` (optional) polls the folder for `_SUCCESS` markers to show the same behaviour.
+
 ## 4. Inputs
 
 ### 4.1 Member profile flat file
@@ -524,7 +630,7 @@ CREATE TABLE CTL.FEED_WATERMARK (FEED_TYPE STRING PRIMARY KEY, LAST_FEED_DATE DA
 CREATE TABLE CTL.PIPELINE_CONFIG (KEY STRING PRIMARY KEY, VALUE VARIANT, DESCRIPTION STRING,
   UPDATED_BY STRING, UPDATED_AT TIMESTAMP_NTZ);
   -- RAW_KEEP_DAYS=7, SNAPSHOT_KEEP_DAYS=7, AUTO_ENABLE_NEW_COUNTRY=TRUE, WH_SIZE_<MODE>, WH_SIZE_BASE,
-  -- FILES_CUTOFF_TIME, RUN_SLA_TIME, VOLUME_DEVIATION_PCT=30, ALERT_REPEAT_HOURS=4
+  -- FILES_CUTOFF_TIME, RUN_SLA_TIME, EXPECTED_FILES_<FEED>, QUIET_MINUTES=15, VOLUME_DEVIATION_PCT=30, ALERT_REPEAT_HOURS=4
 
 -- Run audit
 CREATE TABLE CTL.PIPELINE_RUN (RUN_ID STRING PRIMARY KEY, REQUEST_ID STRING,
@@ -547,7 +653,7 @@ CREATE TABLE CTL.FILE_REGISTRY (FILE_ID STRING PRIMARY KEY, FEED_TYPE STRING, FI
   FILE_SIZE NUMBER, CHECKSUM STRING,                         -- MD5 from the stage directory (ETAG if MD5 absent)
   EXPECTED_ROWS NUMBER,                                      -- from the H header / trailer / manifest (Q-21)
   ROWS_RECEIVED NUMBER, ROWS_LOADED NUMBER, ROWS_REJECTED NUMBER,
-  STATUS STRING,  -- REGISTERED / VALIDATED / LOADED / DUPLICATE / SUPERSEDED / FAILED
+  STATUS STRING,  -- ARRIVED / MARKER (_SUCCESS) / REGISTERED / VALIDATED / LOADED / DUPLICATE / SUPERSEDED / FAILED
   RUN_ID STRING, LAST_SEEN_RUN_ID STRING, REGISTERED_AT TIMESTAMP_NTZ, LOADED_AT TIMESTAMP_NTZ);
 
 -- Data quality
@@ -702,6 +808,10 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - One run summary email per run (success, failure, dry run) with the sections in §3.7 and status ✅ / ⚠ / ❌. Immediate alerts only for: run failed or blocked, files missing at the cut-off, run overdue, cost spike. Alerts are deduplicated through `CTL.ALERT_LOG` and send a recovery notice.
 - **AC:** A run with one soft-limit breach gets subject `⚠`; a failed gate gets `❌` and one immediate `RUN_FAILED` alert; the same missing-files condition checked four times in an hour sends one alert, and one recovery notice when files arrive. Locally `skypoints report` prints the same summary.
 
+### FR-19 Event-driven start (§3.8)
+- New files in `members/` and `redemptions/` reach Snowflake through Event Grid → Storage Queue → notification integration, which auto-refreshes the `@RAW.LANDING` directory table. A stream on it triggers `T_FILE_ARRIVAL`, which registers files and starts the DAG once both feeds of a `feed_date` have their `_SUCCESS` marker (or the configured file count and quiet period). The CRON run at the cut-off refreshes the directory itself and is the safety net.
+- **AC (Snowflake, documented; locally `skypoints watch`):** members marker present, redemptions marker missing → no run; second marker lands → exactly one `INCREMENTAL` request for that date and one run. A duplicate event for the same file adds no request. With the event subscription disabled, the cut-off run still loads the complete day. Files moved to `processed/` start nothing.
+
 ## 7. Data validations
 
 Severity: **REJECT** = row excluded from STG/CORE and written to `STG.REJECTS` with the rule id as reason code; **WARN** = row loaded, issue recorded in `DQ_WARNINGS` and `CTL.DQ_RESULTS`; **FAIL_FILE** = whole file rejected, run stops.
@@ -756,7 +866,7 @@ Rules live in code as small, individually tested functions or SQL snippets regis
 | NFR-8 Local runtime | The sample run finishes in < 1 min on a laptop | DuckDB file DB; `make demo` |
 | NFR-9 Perf test | Prove the scale story locally | `scripts/generate_data.py --rows 10_000_000` and a timed run reported in README |
 | NFR-10 Cost | Storage and compute follow the data, not history | Retention per layer (§3.5), RAW purge, expiring snapshots, warehouse back to base size after every run, Resource Monitor |
-| NFR-11 Operability | An on-call engineer can see, re-run, pause and undo | `SP_RUN_LOAD` modes and dry run, country switch, `SP_ROLLBACK_RUN`, run summary email and immediate alerts (§3.2–§3.7) |
+| NFR-11 Operability | An on-call engineer can see, re-run, pause and undo | `SP_RUN_LOAD` modes and dry run, country switch, `SP_ROLLBACK_RUN`, run summary email and immediate alerts (§3.2–§3.8) |
 
 ## 9. Repository structure (to be built)
 
@@ -766,7 +876,7 @@ skypoints-pipeline/
 ├── docs/  BRD.md  PRD.md  QUESTIONS.md  DECISIONS.md  ARCHITECTURE.md  diagrams/
 ├── config/ countries.yaml  tiers.yaml  pipeline.yaml
 ├── sql/
-│   ├── snowflake/  00_schemas.sql 01_raw.sql 02_staging.sql 03_ctl.sql 04_core.sql 05_country.sql
+│   ├── snowflake/  00_schemas.sql 01_raw.sql 02_staging.sql 03_ctl.sql 04_core.sql 05_country.sql 08_landing_events.sql
 │   │               10_load_raw.sql 20_stage.sql 30_dq.sql 40_merge_master.sql 50_route_country.sql
 │   │               60_redemptions.sql 70_views.sql 90_tasks.sql 91_run_load.sql 92_notifications.sql 95_retention.sql
 │   └── duckdb/     (same names, DuckDB dialect, executed by tests and local runs)
@@ -815,6 +925,7 @@ skypoints-pipeline/
 16. Country control: auto-onboarding and on/off — FR-16, DQ-27. *(commits)*
 17. Run summary and alerts — FR-18, DQ-30. *(commit)*
 18. Snowflake ops SQL: retention, snapshots, rollback, warehouse sizing, alerts — FR-17, §3.5–§3.7. *(commit)*
+19. Event-driven start: notification integration, auto-refreshed stage, stream, `T_FILE_ARRIVAL`, completeness check — FR-19, §3.8. *(commit)*
 
 ## 12. Assumptions, gray areas, open questions
 
@@ -840,3 +951,5 @@ Kept in one place: **[QUESTIONS.md](QUESTIONS.md)**. Short version of the assump
 | A-22 | The source can add a record count to the `H` header (or a trailer / manifest file) so files can be reconciled; until it does, `EXPECTED_ROWS` is NULL and reconciliation uses received = loaded + rejected + held. |
 | A-23 | Disabling a country holds its incoming rows (replayed on re-enable) rather than discarding them. |
 | A-24 | Notification thresholds (cut-off time, SLA, credit quota, ±30% volume) are placeholders to agree with operations. |
+| A-25 | The Source System writes a `_SUCCESS` marker per feed and `feed_date` **after** its last data file (optionally with file and record counts). Without it, completeness falls back to a configured file count plus a quiet period. |
+| A-26 | The landing storage account, the Event Grid subscription, the Storage Queue and the Snowflake account are in the **same Azure region**; the `Microsoft.EventGrid` resource provider is registered and the team can grant *Storage Queue Data Contributor* to Snowflake's service principal. |

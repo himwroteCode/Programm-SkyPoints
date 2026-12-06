@@ -33,6 +33,8 @@
 | A-22 | The source can put a **record count in the `H` header** (or send a trailer / manifest), so each file is reconciled against it. | The spec's header has column names only (G-19). | Until then `EXPECTED_ROWS` is NULL and reconciliation is received = loaded + rejected + held. |
 | A-23 | **Disabling a country holds its rows** in STG and replays them on re-enable; it does not discard them. | Pausing should not lose data. | If the business wants them dropped, the held rows are rejected with reason `COUNTRY_DISABLED` instead. |
 | A-24 | Notification thresholds are **placeholders**: files cut-off 03:00, run SLA 06:00 (country local time to agree), volume ±30% vs 7-day average, monthly credit quota with notices at 80% and 100%. | Need operations input. | Values in `CTL.PIPELINE_CONFIG`, no code change. |
+| A-25 | The Source System writes a **`_SUCCESS` marker** per feed and `feed_date` after its last data file (optionally with file and record counts). A day is complete when both feeds have one (ADR-012). | Event-driven starts need an unambiguous "done" signal; a fixed time is either too early or too late. | Fall back to an expected file count per feed (config) plus a quiet period with no new files. |
+| A-26 | Landing storage account, **Event Grid** subscription, **Storage Queue** and the Snowflake account are in the **same Azure region**; the `Microsoft.EventGrid` provider is registered and Snowflake's service principal can be given *Storage Queue Data Contributor* on the queue. | Needed for the notification integration that auto-refreshes the stage (ADR-012); same region avoids egress and latency. | Without Event Grid, keep the CRON root at the cut-off and refresh the stage directory inside the run (works, but later and less precise). |
 
 ## 2. Gray areas (ambiguous, vague or contradictory in the specification)
 
@@ -104,10 +106,10 @@
 11. Q-11: What is the valid **Member ID** format/length? (G-10)
 12. Q-12: Keep extra source columns like `Individual or Corporate`? (G-25)
 13. Q-13: What should happen to **rejected rows**: reported back to the Source System, reprocessed next day, or just logged?
-14. Q-14: Can the file have a **trailer record** with a row count/checksum? (G-19)
+14. Q-14: Can the Source System write a **`_SUCCESS` marker** per feed after the last file of the day (ideally with file and record counts), and can the file have a **trailer record** with a row count/checksum? (G-19, A-25)
 15. Q-15: JSON: NDJSON vs array? Full list of `status` values? Can a txn be cancelled? Which date governs: payload `feed_date` or file name? (G-20..G-23)
 16. Q-16: What is the **SLA** (by what time must country tables be ready)? Do files arrive once a day, or **throughout the day**? Any near-real-time need? (Decides batch `COPY INTO` vs Snowpipe, A-18)
-17. Q-16b: **Where do the files land, and which cloud is the company on** (Azure, AWS, GCP)? Is Snowflake in the same region? (A-19)
+17. Q-16b: **Where do the files land, and which cloud is the company on** (Azure, AWS, GCP)? Is Snowflake in the same region? (A-19) Can we create an **Event Grid subscription and a Storage Queue** on the landing account? (A-26)
 18. Q-17: Is there a **data retention**/GDPR delete requirement for member PII?
 
 **Operations (from the operability design, ADR-006 to ADR-011):**

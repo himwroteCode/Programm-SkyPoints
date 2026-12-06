@@ -6,9 +6,11 @@ flowchart LR
 
     subgraph landingLayer ["2. Landing - Azure and Snowflake"]
         blob[("Azure Blob Storage ADLS Gen2 - by feed_date - processed files are the RAW archive: hot, cool, archive tier")]
-        stage[["Snowflake external stage via storage integration - no keys in SQL"]]
+        eventQueue[["Azure Event Grid to Storage Queue - BlobCreated on members and redemptions only"]]
+        notifInt[["Snowflake notification integration - TYPE QUEUE - no keys, consent and RBAC"]]
+        stage[["Snowflake external stage via storage integration - directory table AUTO_REFRESH from events"]]
         loader[["SP_RUN_LOAD - INCREMENTAL, RANGE or FULL, dry run - COPY INTO only the run's feed_date folders"]]
-        scheduler(["Snowflake Tasks DAG - CRON root - resizes warehouse per mode"])
+        scheduler(["Start the run - stream on directory, triggered task, both _SUCCESS markers - CRON at cut-off as safety net"])
     end
 
     subgraph rawLayer ["3. RAW - transient, Time Travel 1 day"]
@@ -58,6 +60,10 @@ flowchart LR
     memberFile -->|"Drops daily"| blob
     redemptionFeed -->|"Drops daily"| blob
     blob -->|"Read via"| stage
+    blob -.->|"Blob events"| eventQueue
+    eventQueue -.-> notifInt
+    notifInt -.->|"Auto-refresh directory"| stage
+    stage -.->|"New files stream"| scheduler
     stage --> loader
     scheduler -.->|"Triggers"| loader
     runControl -.->|"Mode and range"| scheduler

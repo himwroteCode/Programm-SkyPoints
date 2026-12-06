@@ -11,7 +11,7 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 | [BRD.md](docs/BRD.md) | Why: business problem, objectives, rules, scope |
 | [PRD.md](docs/PRD.md) | What and how: architecture, data model, requirements with acceptance criteria, DQ rules, milestones |
 | [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, open questions for stakeholders |
-| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications) |
+| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start) |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed architecture diagram (SVG, editable draw.io and Mermaid) |
 | [docs/diagrams/](docs/diagrams/) | Architecture diagram sources (draw.io, Mermaid, SVG) |
 
@@ -45,7 +45,7 @@ Key design choices (details in PRD §2–§3):
 ## Scaling to billions of rows/day (production)
 
 1. Source drops compressed, split files (100–250 MB each) into **Azure Blob Storage (ADLS Gen2)** under `/members/feed_date=YYYYMMDD/` and `/redemptions/feed_date=YYYYMMDD/`. Snowflake reads them through an **external stage** with a **storage integration** (no keys in SQL) ([DECISIONS.md](docs/DECISIONS.md) ADR-004).
-2. A **Snowflake Tasks** DAG (daily CRON root task) runs one **batch `COPY INTO`** per `feed_date`, which loads all of the day's files in parallel into RAW; already-loaded files are skipped. **Snowpipe** auto-ingest is the fallback if files ever arrive continuously ([DECISIONS.md](docs/DECISIONS.md) ADR-003).
+2. **Event-driven start:** Azure Event Grid → Storage Queue → a Snowflake notification integration keeps the stage's directory table current; a triggered task starts the run as soon as both feeds' `_SUCCESS` markers land, with a CRON run at the cut-off as a safety net ([DECISIONS.md](docs/DECISIONS.md) ADR-012). The **Snowflake Tasks** DAG then runs one **batch `COPY INTO`** per `feed_date`, which loads all of the day's files in parallel into RAW; already-loaded files are skipped. **Snowpipe** auto-ingest is the fallback if files ever arrive continuously ([DECISIONS.md](docs/DECISIONS.md) ADR-003).
 3. Staging, DQ and MERGE run as set-based SQL on a dedicated warehouse, resized up for RANGE/FULL runs and back down after (suspends when idle).
 4. Every step reads only the run's `feed_date` partitions; large tables are **clustered** on `(COUNTRY_CODE, FEED_DATE)`.
 5. **Retention follows recoverability**: RAW and STG are transient with 1 day of Time Travel (RAW reloads from the files in the stage), CORE keeps 7 days and country tables 4, and a zero-copy snapshot is taken before every big reload.
