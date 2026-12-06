@@ -28,3 +28,24 @@ def member_file(*lines: str) -> str:
 
 def file_name(feed_date: date, prefix: str = "members", ext: str = "txt") -> str:
     return f"{prefix}_{feed_date:%Y%m%d}_09000000.{ext}"
+
+
+def run_members(con, config, files, run_id: str):
+    """Bronze → staging → DQ gate → SCD2 MERGE for one run over one or more member files."""
+    from skypoints.dq.gate import run_member_gate
+    from skypoints.ingest.bronze import load_member_file
+    from skypoints.ingest.flat_file import parse_member_file
+    from skypoints.transform.scd2 import merge_member_history
+    from skypoints.transform.stage import stage_members
+
+    for path in files:
+        load_member_file(con, parse_member_file(path, config.member_layout), run_id)
+    stage_members(con, run_id, config)
+    run_member_gate(con, run_id, config)
+    return merge_member_history(con, run_id, config)
+
+
+def rows(con, sql: str, params=None) -> list[dict]:
+    cur = con.execute(sql, params or {})
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
