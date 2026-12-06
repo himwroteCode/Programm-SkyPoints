@@ -4,6 +4,86 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 
 > Status: **core flow built and tested** on DuckDB (140 tests, 94% line coverage), with the Snowflake version rendered from the same config. What is built and what stays design-only is listed under [Built vs designed](#built-vs-designed).
 
+## Check it in five minutes
+
+```bash
+git clone <this repository> && cd Programm-SkyPoints
+uv sync                      # Python 3.10+ and uv (https://docs.astral.sh/uv/)
+uv run pytest                # 140 tests, about 40 seconds
+uv run skypoints demo        # four-step walkthrough on the sample feeds, ends with a report
+```
+
+On Windows these run as-is in PowerShell; `make test` (ruff + tests + coverage) and `make demo` are shortcuts where
+`make` is installed. Then open the table that matters most:
+
+```bash
+uv run python -c "import duckdb; print(duckdb.connect('skypoints.duckdb', read_only=True).sql('SELECT * FROM GOLD.TABLE_INDIA'))"
+```
+
+## Requirements map
+
+Every expected output, where it lives and the test that proves it. Snowflake files are under `sql/snowflake/`
+(production version), DuckDB files under `sql/duckdb/` (run by the tests and the walkthrough); both are rendered
+from the same `config/`.
+
+| # | Expected output | What was built | Where | Proved by |
+|---|---|---|---|---|
+| 1a | DDL: raw / landing table | `BRONZE.MEMBER_PROFILE_RAW` and `BRONZE.REDEMPTION_RAW`: transient, one row per line exactly as received, with file name and line number; splitting and typing happen later, so one bad value never fails a load. Azure Blob external stage and file format. | `01_bronze.sql` | every integration test builds the schema; `tests/integration/test_staging.py::test_fr1_bronze_keeps_header_and_detail_rows_with_lineage` |
+| 1b | DDL: staging table | `SILVER.STG_MEMBER`: typed columns from the column table of the specification, plus `AGE`, `STALE_MEMBER` and DQ flags; the sample's staging names (`Mem_Id`, `Enroll_Dt`, `County`, `FLAG`) are mapped in column comments | `02_silver.sql` | `test_staging.py` |
+| 1c | DDL: country tables | `GOLD.TABLE_USA`, `GOLD.TABLE_INDIA`, ... created from one template for each country in `CTL.COUNTRY_CONTROL` (`config/countries.yaml`) | `05_gold.sql`, `50_publish_gold.sql` (`SP_ONBOARD_COUNTRY_TABLES`) | `tests/integration/test_gold.py::test_fr7_sample_lands_one_member_per_country_table` |
+| 2 | Staging loaded with `Age` (from DOB) and `Stale_Member` (days since flight > 90) | `SILVER.V_MEMBER_CLEANSED` types and derives; `INSERT OVERWRITE` into `STG_MEMBER` each run. Age = completed years at the feed date; Stale = `Y` if more than 90 days since the last flight, or never flown | `20_silver_views.sql`, `25_stage_members.sql` | `test_staging.py::test_fr4_age_in_completed_years_as_of_feed_date`, `::test_fr5_stale_after_90_days`, `::test_fr5_never_flown_counts_as_stale` |
+| 3a | Split members into per-country tables | Gold publish: upsert each changed member into its country's table; `AU` → `AUS`, `PHIL` → `PHL` through aliases | `50_publish_gold.sql` | `test_gold.py::test_fr7_sample_lands_one_member_per_country_table` |
+| 3b | "Latest record wins" when a member moves | SCD2 MERGE into `SILVER.MEMBER_HISTORY`: the latest Last Flight Date wins (then feed date, then line); the old version is closed, the new one opened, and the member is deleted from the old country table in the same transaction | `40_merge_silver.sql`, `50_publish_gold.sql` | `tests/integration/test_scd2.py::test_fr6_member_moving_country_closes_old_version_and_opens_new_one`, `::test_fr6_latest_flight_wins_inside_one_file_whatever_the_order`, `test_gold.py::test_fr7_mover_leaves_the_old_table_and_records_where_it_came_from` |
+| 4a | Flatten the JSON redemption feed into a queryable table | `SILVER.V_REDEMPTION_FLAT` (`LATERAL FLATTEN` in Snowflake, `UNNEST` in DuckDB) merged into `SILVER.REDEMPTION`, one row per `txn_id`; a later status update replaces the row | `20_silver_views.sql`, `21_redemption_view.sql`, `60_redemptions.sql` | `tests/integration/test_redemptions.py::test_fr8_sample_feed_flattens_into_two_transactions`, `::test_fr8_status_update_on_a_later_day_replaces_the_row` |
+| 4b | Describe how it joins back to members | `GOLD.VW_MEMBER_REDEMPTIONS`: join on `MEMBER_ID` to the current member, plus the member's country **at the transaction date** from the SCD2 validity range; unknown members are kept and flagged as orphans | `70_gold_views.sql`, `72_gold_redemption_view.sql` | `test_redemptions.py::test_fr9_redemption_joins_current_member_and_country_at_transaction` |
+| 5a | Mandatory field checks | DQ-1..3 (Name, ID, Enrollment Date), DQ-4 lengths for all 11 columns, generated from the column table in `config/member_layout.yaml` | `config/dq_rules.yaml`, `30_dq.sql` | `tests/dq/test_member_rules.py::test_dq_rule_matrix_fires_only_its_own_rule` (one bad row per rule) |
+| 5b | Key-column uniqueness | DQ-6 one current version per member (checked before Gold is published), DQ-7 duplicate ID in a file, DQ-8 same ID with two names, DQ-31 the specification's key (Name + DOB under several IDs) | `config/dq_rules.yaml`, `55_invariants.sql` | `test_scd2.py::test_dq6_invariant_catches_two_current_versions`, `tests/dq/test_member_rules.py::test_dq7_duplicate_member_in_one_file_is_counted`, `::test_dq8_same_member_id_with_two_names_is_counted` |
+| 5c | Checks for the issues visible in the sample | Non-ISO countries `PHIL` / `AU` (DQ-9), short IDs `22345` / `2256` (DQ-5), DOB format and lost leading zero (DQ-10, DQ-32), missing Post Code (DQ-13), date logic (DQ-15), bad JSON, negative miles, orphans (DQ-20..24). Full list: [PRD §7.1](docs/PRD.md#71-issues-visible-in-the-sample-data--rule--test), [QUESTIONS.md §3](docs/QUESTIONS.md#3-data-issues-found-in-the-samples-evidence) | `config/dq_rules.yaml`; rejects in `SILVER.REJECTS` with rule and class | `tests/dq/`, `test_redemptions.py::test_dq_redemption_rule_matrix` |
+| 6 | Walkthrough | `skypoints demo` (four days of feeds, every case above) and `skypoints report` | `src/skypoints/demo.py`, `report.py` | `tests/integration/test_demo.py` |
+| — | Billions of records a day | Set-based ELT in the warehouse, batch `COPY INTO` of split compressed files, only changed members rewritten (`RECORD_HASH`), clustering on `(COUNTRY_CODE, FEED_DATE)`, short Time Travel on rebuildable layers | [Scaling](#scaling-to-billions-of-rowsday-production), ADR-003, ADR-009, ADR-010, ADR-013 | design; Snowflake parts not yet run (see below) |
+| — | Incremental history | Test-first commits: each `test(...)` commit is followed by the `feat(...)` commit that makes it pass, named after the requirement IDs in the PRD | `git log --oneline` | — |
+
+## What the walkthrough shows
+
+Output of `uv run skypoints demo`, shortened:
+
+```
+Country tables after day 1
+GOLD_TABLE         MEMBER_ID  MEMBER_NAME  COUNTRY_CODE  DOB         AGE  LAST_FLIGHT_DATE  STALE_MEMBER
+TABLE_USA          223457     Elena        USA           1985-03-05  38   2012-10-13        Y
+TABLE_INDIA        223458     Ravi         IND           1985-03-05  38   2012-10-13        Y
+TABLE_PHILIPPINES  223459     Mateo        PHL           1985-03-05  38   2012-10-13        Y
+TABLE_CANADA       22345      Nora         CAN           1985-03-05  38   2012-10-13        Y
+TABLE_AUSTRALIA    2256       Jacob        AUS           1985-03-05  38   2012-10-13        Y
+
+Elena in SILVER.MEMBER_HISTORY (SCD2)
+MEMBER_ID  COUNTRY_CODE  LAST_FLIGHT_DATE  VALID_FROM  VALID_TO    IS_CURRENT
+223457     USA           2012-10-13        2024-01-15  2024-01-16  False
+223457     IND           2024-01-10        2024-01-16              True
+
+Redemptions joined back to members (GOLD.VW_MEMBER_REDEMPTIONS)
+TXN_ID   MEMBER_ID  MEMBER_NAME  TXN_DATE    MILES_REDEEMED  STATUS     COUNTRY_CODE  COUNTRY_AT_TXN  IS_ORPHAN
+RX10091  223457     Elena        2024-01-10  12000           COMPLETED  IND           USA             False
+RX10092  223457     Elena        2024-01-13  5000            COMPLETED  IND           USA             False
+RX10093  223457     Elena        2024-01-16  7000            PENDING    IND           IND             False
+RX20001  999999                  2024-01-15  3000            COMPLETED                                True
+
+Rejected rows (SILVER.REJECTS)
+RUN_ID    FEED_TYPE   LINE  RECORD_KEY  REASON_CODE  REJECT_CLASS  REASON_DETAIL
+RUN-0002  MEMBER      5     223461      DQ-9         AUTO_RETRY    Country maps to a configured country through its aliases
+RUN-0002  MEMBER      6     223462      DQ-1         SOURCE_FIX    MEMBER_NAME is present
+RUN-0002  REDEMPTION  3     RX20002     DQ-21        SOURCE_FIX    miles_redeemed is a positive integer and txn_date a valid YYYYMMDD date
+RUN-0002  REDEMPTION  4                 DQ-20        SOURCE_FIX    JSON object parses and has member_id and txn_id
+
+Mike in SILVER.MEMBER_HISTORY: latest flight (2022-08-01, AUS) wins
+MEMBER_ID  MEMBER_NAME  COUNTRY_CODE  LAST_FLIGHT_DATE  VALID_FROM  VALID_TO    IS_CURRENT
+942219     Mike         USA           2021-12-30        2024-02-01  2024-02-02  False
+942219     Mike         AUS           2022-08-01        2024-02-02              True
+```
+
+The DQ-29 notes in the full output ("reject rate above the soft limit") are expected: the day 2 file is built to
+contain bad rows.
+
 ## Documents
 
 | Doc | What it answers |
@@ -97,17 +177,6 @@ the file name (`members_YYYYMMDD_HHMMSSTT.txt`, `redemptions_YYYYMMDD_HHMMSSTT.j
 The run ends with `skypoints report`: runs, files, members per country table, rejects and warnings by rule,
 country moves, and the flow balance of every table in the last run.
 
-## Requirements map
-
-| Expected output | Where it is | Tests |
-|---|---|---|
-| 1. DDL for the raw/landing, staging and country tables | Snowflake: `sql/snowflake/00_schemas.sql` to `05_gold.sql` (+ `06_seed_config.sql`). DuckDB: `sql/duckdb/00_schemas.sql` to `05_gold.sql` | every integration test builds the schema |
-| 2. Staging table with Age and Stale_Member | `SILVER.STG_MEMBER`, loaded from `SILVER.V_MEMBER_CLEANSED` (`20_silver_views.sql`, `25_stage_members.sql`). Age = completed years at the feed date; Stale = more than 90 days since the last flight (or never flown) | `tests/integration/test_staging.py` |
-| 3. Split into country tables, latest record wins | SCD2 MERGE into `SILVER.MEMBER_HISTORY` (`40_merge_silver.sql`), `SILVER.V_MEMBER_CURRENT`, then `50_publish_gold.sql`: upsert into the member's country table, delete from the old one | `tests/integration/test_scd2.py`, `test_gold.py` |
-| 4. Flatten the JSON feed and join it back | `SILVER.V_REDEMPTION_FLAT` (`UNNEST` / `LATERAL FLATTEN`), `SILVER.REDEMPTION` (`60_redemptions.sql`), `GOLD.VW_MEMBER_REDEMPTIONS` (current country, country at transaction time, orphans) | `tests/integration/test_redemptions.py`, `tests/unit/test_json_feed.py` |
-| 5. Data validations | Rule catalogue `config/dq_rules.yaml` + column spec `config/member_layout.yaml`, rendered into both dialects; rejects in `SILVER.REJECTS`; invariants in `55_invariants.sql`; sample issue → rule → test in [PRD §7.1](docs/PRD.md#71-issues-visible-in-the-sample-data--rule--test) | `tests/dq/`, `tests/unit/test_catalogue.py` |
-| 6. Walkthrough | `skypoints demo`, `skypoints report`, `sql/snowflake/` as the production version | `tests/integration/test_demo.py` |
-
 ## Built vs designed
 
 | Built and tested (DuckDB) | Designed only (docs) |
@@ -118,6 +187,7 @@ country moves, and the flow balance of every table in the last run.
 | SCD2 history, current view, Gold country tables and views, ageing refresh, table statistics | Run summary email and alerts (ADR-011) |
 | Redemption flatten, status rules, join view with country at transaction time | Reject lifecycle: replay, feedback file, expiry, archive (FR-23) |
 | Invariants DQ-6, DQ-25, DQ-36, DQ-38, DQ-39 inside the publish transaction (rolled back on failure) | Auto-onboarding of new ISO countries (FR-16); countries come from `config/countries.yaml` |
+| | Volume benchmark with generated data (PRD NFR-9) |
 | File registry (checksum, duplicates), run audit, CLI, Excel adapter | |
 | Snowflake SQL rendered from the same config; not run against an account ([sql/snowflake/README.md](sql/snowflake/README.md)) | |
 
