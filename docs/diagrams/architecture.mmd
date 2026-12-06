@@ -5,7 +5,7 @@ flowchart LR
     end
 
     subgraph landingLayer ["2. Landing - Azure and Snowflake"]
-        blob[("Azure Blob Storage ADLS Gen2 - by feed_date - processed files are the RAW archive: hot, cool, archive tier")]
+        blob[("Azure Blob Storage ADLS Gen2 - by feed_date - processed files are the Bronze archive: hot, cool, archive tier")]
         eventQueue[["Azure Event Grid to Storage Queue - BlobCreated on members and redemptions only"]]
         notifInt[["Snowflake notification integration - TYPE QUEUE - no keys, consent and RBAC"]]
         stage[["Snowflake external stage via storage integration - directory table AUTO_REFRESH from events"]]
@@ -13,45 +13,37 @@ flowchart LR
         scheduler(["Start the run - stream on directory, triggered task, both _SUCCESS markers - CRON at cut-off as safety net"])
     end
 
-    subgraph rawLayer ["3. RAW - transient, Time Travel 1 day"]
-        rawMember[("RAW.MEMBER_PROFILE_RAW - all VARCHAR plus lineage")]
-        rawRedemption[("RAW.REDEMPTION_RAW - VARIANT payload")]
+    subgraph bronzeLayer ["3. Bronze - transient, Time Travel 1 day"]
+        rawMember[("BRONZE.MEMBER_PROFILE_RAW - all VARCHAR plus lineage")]
+        rawRedemption[("BRONZE.REDEMPTION_RAW - VARIANT payload")]
     end
 
-    subgraph stagingLayer ["4. STAGING - transient, typed and standardised"]
-        standardise[["Standardise - trim, NULLs, dates, country aliases"]]
-        derive[["Derive Age and Stale_Member - HELD if country disabled"]]
-        flatten[["Flatten redemptions with LATERAL FLATTEN"]]
+    subgraph silverLayer ["4. Silver - permanent, Time Travel 7 days"]
+        cleanseView[["SILVER.V_MEMBER_CLEANSED view - trim, dates, country aliases, Age, Stale_Member, DQ flags, HELD if country disabled"]]
+        flattenView[["SILVER.V_REDEMPTION_FLAT view - LATERAL FLATTEN"]]
         dqGate{"DQ gate DQ-1 to DQ-30 - reject thresholds - PUBLISH or DRY_RUN"}
-        stgMember[("STG.MEMBER_PROFILE - clustered COUNTRY_CODE, FEED_DATE")]
-        stgRedemption[("STG.REDEMPTION")]
-    end
-
-    subgraph coreLayer ["5. CORE - Time Travel 7 days"]
-        latestWins[["Latest record wins - MERGE by Member ID - onboard new ISO countries"]]
-        master[("CORE.MEMBER_MASTER - one row per member - clustered COUNTRY_CODE, FEED_DATE")]
-        redemptionMerge[["Dedup by txn_id - latest status wins"]]
-        coreRedemption[("CORE.REDEMPTION")]
+        scd2Merge[["One SCD2 MERGE - dedup, latest record wins, close old version, insert new - onboard new ISO countries"]]
+        history[("SILVER.MEMBER_HISTORY - SCD2 VALID_FROM, VALID_TO, IS_CURRENT - clustered COUNTRY_CODE, FEED_DATE")]
+        currentView[["SILVER.V_MEMBER_CURRENT view - IS_CURRENT, one row per member"]]
+        silverRedemption[("SILVER.REDEMPTION - dedup by txn_id, latest status wins")]
         snapshot[("SNAP zero-copy clones before FULL or RANGE - rollback by SWAP")]
     end
 
-    subgraph countryLayer ["6. Country tables - Time Travel 4 days"]
-        router[["Route enabled countries - remove from old country"]]
-        tIndia[("TABLE_INDIA")]
-        tUsa[("TABLE_USA")]
-        tAus[("TABLE_AUSTRALIA")]
-        tOther[("TABLE_xxx - auto-created for a new ISO country")]
-    end
-
-    subgraph consumeLayer ["7. Consumption"]
-        joinView[("VW_MEMBER_REDEMPTIONS - redemptions joined to member master")]
+    subgraph goldLayer ["5. Gold - permanent, Time Travel 11 days"]
+        publish[["Publish changed members to enabled country tables - remove movers from old country"]]
+        tIndia[("GOLD.TABLE_INDIA")]
+        tUsa[("GOLD.TABLE_USA")]
+        tOther[("GOLD.TABLE_xxx - auto-created for a new ISO country")]
+        countryViews[["GOLD.V_INDIA, V_USA ... views - zero-storage alternative"]]
+        historyView[["GOLD.V_MEMBER_HISTORY view - full timeline, country moves"]]
+        joinView[["GOLD.VW_MEMBER_REDEMPTIONS view - current country and COUNTRY_AT_TXN"]]
     end
 
     subgraph controlLayer ["Control, quality and notifications - CTL schema"]
         runControl[("CTL.RUN_REQUEST and FEED_WATERMARK - mode, range, who")]
         fileRegistry[("CTL.FILE_REGISTRY - checksum, H header count, status")]
         refData[("REF.ISO_COUNTRY and REF.TIER")]
-        rejects[("STG.REJECTS - reason code - CTL.DQ_THRESHOLD")]
+        rejects[("SILVER.REJECTS - reason code - CTL.DQ_THRESHOLD")]
         runAudit[("CTL.PIPELINE_RUN and STEP_LOG - rows per step")]
         notify(["Run summary email every run - immediate alerts: failed, files missing, overdue, cost"])
         countryControl[("CTL.COUNTRY_CONTROL - tables, aliases, on-off switch")]
@@ -71,29 +63,26 @@ flowchart LR
     loader -->|"Loads"| rawRedemption
     loader -.->|"Register, skip duplicates"| fileRegistry
 
-    rawMember --> standardise
-    refData -.->|"ISO lookup"| standardise
-    standardise --> derive
-    derive --> dqGate
-    rawRedemption --> flatten
-    flatten --> dqGate
-    dqGate -->|"Valid members"| stgMember
-    dqGate -->|"Valid txns"| stgRedemption
+    rawMember --> cleanseView
+    refData -.->|"ISO lookup"| cleanseView
+    countryControl -.->|"Aliases, hold disabled"| cleanseView
+    rawRedemption --> flattenView
+    cleanseView --> dqGate
+    flattenView --> dqGate
     dqGate -.->|"Invalid"| rejects
     dqGate -.->|"Counts"| runAudit
+    dqGate -->|"PUBLISH"| scd2Merge
+    scd2Merge --> history
+    dqGate -->|"Valid txns"| silverRedemption
+    history --> currentView
+    history -.->|"Clone before reload"| snapshot
 
-    stgMember --> latestWins
-    countryControl -.->|"Hold disabled, onboard new"| latestWins
-    latestWins --> master
-    stgRedemption --> redemptionMerge
-    redemptionMerge --> coreRedemption
-    master -.->|"Clone before reload"| snapshot
-
-    master --> router
-    countryControl -.->|"Enabled tables"| router
-    router --> tIndia & tUsa & tAus & tOther
-
-    master --> joinView
-    coreRedemption -->|"Join on Member ID"| joinView
+    currentView --> publish
+    countryControl -.->|"Enabled tables"| publish
+    publish --> tIndia & tUsa & tOther
+    currentView --> countryViews
+    history --> historyView
+    silverRedemption --> joinView
+    currentView --> joinView
 
     runAudit -.->|"Finalizer builds summary"| notify

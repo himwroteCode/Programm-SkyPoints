@@ -8,15 +8,11 @@
 <rect x="249" y="42.5" width="422" height="456" rx="10" fill="#EEF2FF" stroke="#D1D5DB"/>
 <text x="259" y="62.5" font-size="13" font-weight="bold" fill="#374151">2. Landing (Azure + Snowflake)</text>
 <rect x="679" y="42.5" width="207" height="456" rx="10" fill="#FEF3C7" stroke="#D1D5DB"/>
-<text x="689" y="62.5" font-size="13" font-weight="bold" fill="#374151">3. RAW (transient, TT 1 day)</text>
-<rect x="894" y="42.5" width="852" height="456" rx="10" fill="#ECFDF5" stroke="#D1D5DB"/>
-<text x="904" y="62.5" font-size="13" font-weight="bold" fill="#374151">4. STAGING (transient, TT 1 day; typed, validated)</text>
-<rect x="1754" y="42.5" width="422" height="456" rx="10" fill="#EFF6FF" stroke="#D1D5DB"/>
-<text x="1764" y="62.5" font-size="13" font-weight="bold" fill="#374151">5. CORE (Time Travel 7 days)</text>
-<rect x="2184" y="42.5" width="422" height="345" rx="10" fill="#FDF2F8" stroke="#D1D5DB"/>
-<text x="2194" y="62.5" font-size="13" font-weight="bold" fill="#374151">6. Country tables (Time Travel 4 days)</text>
-<rect x="2184" y="395" width="422" height="103.5" rx="10" fill="#F5F3FF" stroke="#D1D5DB"/>
-<text x="2194" y="415" font-size="13" font-weight="bold" fill="#374151">7. Consumption</text>
+<text x="689" y="62.5" font-size="13" font-weight="bold" fill="#374151">3. Bronze (transient, TT 1 day)</text>
+<rect x="894" y="42.5" width="1067" height="456" rx="10" fill="#ECFDF5" stroke="#D1D5DB"/>
+<text x="904" y="62.5" font-size="13" font-weight="bold" fill="#374151">4. Silver (permanent, TT 7 days; cleansed, SCD2 history)</text>
+<rect x="1969" y="42.5" width="637" height="456" rx="10" fill="#FDF2F8" stroke="#D1D5DB"/>
+<text x="1979" y="62.5" font-size="13" font-weight="bold" fill="#374151">5. Gold (permanent, TT 11 days; country tables + views)</text>
 <rect x="249" y="518" width="2357" height="130" rx="10" fill="#FEF2F2" stroke="#D1D5DB"/>
 <text x="259" y="538" font-size="13" font-weight="bold" fill="#374151">Control, quality and notifications (CTL schema)</text>
 <path d="M225.0,209.0 L245.0,209.0 L245.0,128.0 L265.0,128.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
@@ -29,34 +25,31 @@
 <path d="M352.5,358.0 L352.5,395.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
 <path d="M440.0,433.0 L520.0,433.0 L520.0,338.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
 <path d="M352.5,548.0 L352.5,471.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M655.0,300.0 L675.0,300.0 L675.0,209.0 L695.0,209.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M655.0,300.0 L675.0,300.0 L675.0,399.0 L695.0,399.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M655.0,300.0 L675.0,300.0 L675.0,216.0 L695.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M655.0,300.0 L675.0,300.0 L675.0,406.0 L695.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
 <path d="M567.5,338.0 L567.5,548.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M870.0,209.0 L890.0,209.0 L890.0,216.0 L910.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M997.5,548.0 L997.5,247.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M1085.0,216.0 L1125.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1300.0,216.0 L1320.0,216.0 L1320.0,313.0 L1340.0,313.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M870.0,399.0 L1125.0,399.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1300.0,399.0 L1320.0,399.0 L1320.0,313.0 L1340.0,313.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1515.0,313.0 L1535.0,313.0 L1535.0,209.0 L1555.0,209.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1515.0,313.0 L1535.0,313.0 L1535.0,399.0 L1555.0,399.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1427.5,358.0 L1427.5,548.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M1480.0,345.0 L1480.0,515.0 L1615.0,515.0 L1615.0,548.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M1730.0,209.0 L1750.0,209.0 L1750.0,216.0 L1770.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2230.0,548.0 L2230.0,515.0 L1962.0,515.0 L1962.0,300.0 L1900.0,300.0 L1900.0,247.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M870.0,216.0 L890.0,216.0 L890.0,223.0 L910.0,223.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M782.5,548.0 L782.5,520.0 L890.0,520.0 L890.0,252.0 L910.0,252.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M870.0,406.0 L890.0,406.0 L890.0,399.0 L910.0,399.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1085.0,223.0 L1105.0,223.0 L1105.0,313.0 L1125.0,313.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1085.0,399.0 L1105.0,399.0 L1105.0,313.0 L1125.0,313.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1212.5,358.0 L1212.5,548.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M1245.0,341.0 L1270.0,341.0 L1270.0,515.0 L1427.5,515.0 L1427.5,548.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M1300.0,313.0 L1320.0,313.0 L1320.0,216.0 L1340.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1300.0,313.0 L1320.0,313.0 L1320.0,406.0 L1340.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1515.0,216.0 L1555.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1730.0,216.0 L1770.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1642.5,247.0 L1642.5,322.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M1710.0,247.0 L1710.0,310.0 L2502.5,310.0 L2502.5,262.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
 <path d="M1945.0,216.0 L1985.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1730.0,399.0 L1770.0,399.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1945.0,399.0 L1985.0,399.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2072.5,247.0 L2072.5,286.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M2160.0,216.0 L2200.0,216.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2330.0,548.0 L2330.0,247.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,107.0 L2415.0,107.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,179.0 L2415.0,179.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,251.0 L2415.0,251.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2375.0,216.0 L2395.0,216.0 L2395.0,337.0 L2415.0,337.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2160.0,232.0 L2185.0,232.0 L2185.0,440.0 L2415.0,440.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M2160.0,406.0 L2180.0,406.0 L2180.0,462.0 L2415.0,462.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
-<path d="M1730.0,579.0 L1750.0,579.0 L1750.0,586.0 L1770.0,586.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M2072.5,548.0 L2072.5,247.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<path d="M2160.0,216.0 L2180.0,216.0 L2180.0,107.0 L2200.0,107.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2160.0,216.0 L2180.0,216.0 L2180.0,179.0 L2200.0,179.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M2160.0,216.0 L2180.0,216.0 L2180.0,265.0 L2200.0,265.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1857.5,185.0 L1857.5,76.0 L2502.5,76.0 L2502.5,90.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1880.0,247.0 L1880.0,455.0 L2502.5,455.0 L2502.5,437.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1515.0,406.0 L2415.0,406.0" fill="none" stroke="#4B5563" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1515.0,579.0 L1535.0,579.0 L1535.0,586.0 L1555.0,586.0" fill="none" stroke="#4B5563" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#a)"/>
 <rect x="50" y="185" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.8"/>
 <text x="137.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Member profile file</text>
 <text x="137.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">|H| + |D| pipe-delimited</text>
@@ -67,7 +60,7 @@
 <text x="352.5" y="111.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Azure Blob (ADLS Gen2)</text>
 <text x="352.5" y="125.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">/members/ /redemptions/</text>
 <text x="352.5" y="139.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">by feed_date + _SUCCESS;</text>
-<text x="352.5" y="153.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">processed/ = RAW archive</text>
+<text x="352.5" y="153.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">processed/ = Bronze archive</text>
 <rect x="480" y="97" width="175" height="62" rx="8" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.8"/>
 <text x="567.5" y="118.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Event Grid -&gt; Storage Queue</text>
 <text x="567.5" y="132.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">BlobCreated on members/</text>
@@ -90,69 +83,69 @@
 <text x="567.5" y="297.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">INCREMENTAL / RANGE / FULL</text>
 <text x="567.5" y="311.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">dry run; only the run&#x27;s</text>
 <text x="567.5" y="325.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">feed_date folders</text>
-<rect x="695" y="185" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="782.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">RAW.MEMBER_PROFILE_RAW</text>
-<text x="782.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">all VARCHAR + lineage</text>
-<rect x="695" y="375" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="782.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">RAW.REDEMPTION_RAW</text>
-<text x="782.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">VARIANT payload</text>
-<rect x="910" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
-<text x="997.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Standardise</text>
-<text x="997.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">trim, NULLs, dates,</text>
-<text x="997.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">country aliases</text>
-<rect x="1125" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
-<text x="1212.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Derive Age + Stale</text>
-<text x="1212.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">as of feed_date; HELD if</text>
-<text x="1212.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">country is disabled</text>
-<rect x="1125" y="375" width="175" height="48" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
-<text x="1212.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Flatten redemptions</text>
-<text x="1212.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">LATERAL FLATTEN</text>
-<polygon points="1427.5,268 1515,313.0 1427.5,358 1340,313.0" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.8"/>
-<text x="1427.5" y="303.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">DQ gate</text>
-<text x="1427.5" y="317.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">DQ-1 .. DQ-30, thresholds</text>
-<text x="1427.5" y="331.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">PUBLISH or DRY_RUN</text>
-<rect x="1555" y="185" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="1642.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">STG.MEMBER_PROFILE</text>
-<text x="1642.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">cluster (COUNTRY, FEED_DATE)</text>
-<rect x="1555" y="375" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="1642.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">STG.REDEMPTION</text>
-<text x="1642.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">flattened, 1 row per txn</text>
+<rect x="695" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="782.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">MEMBER_PROFILE_RAW</text>
+<text x="782.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">BRONZE schema,</text>
+<text x="782.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">all VARCHAR + lineage</text>
+<rect x="695" y="375" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="782.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">REDEMPTION_RAW</text>
+<text x="782.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">BRONZE schema,</text>
+<text x="782.5" y="424.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">VARIANT payload</text>
+<rect x="910" y="185" width="175" height="76" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="997.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">V_MEMBER_CLEANSED</text>
+<text x="997.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">view: trim, dates, aliases,</text>
+<text x="997.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">Age, Stale, DQ flags, HELD;</text>
+<text x="997.5" y="248.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">nothing stored</text>
+<rect x="910" y="375" width="175" height="48" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="997.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">V_REDEMPTION_FLAT</text>
+<text x="997.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">view: LATERAL FLATTEN</text>
+<polygon points="1212.5,268 1300,313.0 1212.5,358 1125,313.0" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.8"/>
+<text x="1212.5" y="303.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">DQ gate</text>
+<text x="1212.5" y="317.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">DQ-1 .. DQ-30, thresholds</text>
+<text x="1212.5" y="331.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">PUBLISH or DRY_RUN</text>
+<rect x="1340" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="1427.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">One SCD2 MERGE</text>
+<text x="1427.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">dedup, latest record wins;</text>
+<text x="1427.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">close old, insert new version</text>
+<rect x="1340" y="382" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="1427.5" y="403.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">SILVER.REDEMPTION</text>
+<text x="1427.5" y="417.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">dedup by txn_id</text>
+<rect x="1555" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="1642.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">SILVER.MEMBER_HISTORY</text>
+<text x="1642.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">SCD2 versions, IS_CURRENT</text>
+<text x="1642.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">cluster (COUNTRY, FEED_DATE)</text>
+<rect x="1555" y="322" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="1642.5" y="343.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">SNAP zero-copy clones</text>
+<text x="1642.5" y="357.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">before FULL / RANGE</text>
+<text x="1642.5" y="371.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">rollback = SWAP</text>
 <rect x="1770" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
-<text x="1857.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Latest record wins</text>
-<text x="1857.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">MERGE by Member ID;</text>
-<text x="1857.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">onboard new ISO countries</text>
-<rect x="1770" y="375" width="175" height="48" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
-<text x="1857.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Dedup by txn_id</text>
-<text x="1857.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">latest status wins</text>
-<rect x="1985" y="185" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2072.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CORE.MEMBER_MASTER</text>
-<text x="2072.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">one row per member</text>
-<text x="2072.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">cluster (COUNTRY, FEED_DATE)</text>
-<rect x="1985" y="286" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2072.5" y="307.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">SNAP zero-copy clones</text>
-<text x="2072.5" y="321.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">before FULL / RANGE</text>
-<text x="2072.5" y="335.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">rollback = SWAP</text>
-<rect x="1985" y="375" width="175" height="48" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2072.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CORE.REDEMPTION</text>
-<text x="2072.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">deduped by txn_id</text>
-<rect x="2200" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
-<text x="2287.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Route to country</text>
-<text x="2287.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">enabled countries only;</text>
-<text x="2287.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">remove from old country</text>
-<rect x="2415" y="90" width="175" height="34" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2502.5" y="111.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_INDIA</text>
-<rect x="2415" y="162" width="175" height="34" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2502.5" y="183.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_USA</text>
-<rect x="2415" y="234" width="175" height="34" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2502.5" y="255.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_AUSTRALIA</text>
-<rect x="2415" y="306" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2502.5" y="327.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">TABLE_&lt;COUNTRY&gt;</text>
-<text x="2502.5" y="341.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">auto-created for a</text>
-<text x="2502.5" y="355.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">new ISO country</text>
-<rect x="2415" y="418" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
-<text x="2502.5" y="439.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">VW_MEMBER_REDEMPTIONS</text>
-<text x="2502.5" y="453.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">redemptions joined to</text>
-<text x="2502.5" y="467.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">member master</text>
+<text x="1857.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">V_MEMBER_CURRENT</text>
+<text x="1857.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">view: IS_CURRENT = TRUE,</text>
+<text x="1857.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">one row per member</text>
+<rect x="1985" y="185" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="2072.5" y="206.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Publish to country tables</text>
+<text x="2072.5" y="220.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">changed members only;</text>
+<text x="2072.5" y="234.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">movers leave old table</text>
+<rect x="2200" y="90" width="175" height="34" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2287.5" y="111.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">GOLD.TABLE_INDIA</text>
+<rect x="2200" y="162" width="175" height="34" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2287.5" y="183.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">GOLD.TABLE_USA</text>
+<rect x="2200" y="234" width="175" height="62" rx="8" fill="#FFFFFF" stroke="#374151" stroke-width="1.8"/>
+<text x="2287.5" y="255.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">GOLD.TABLE_&lt;COUNTRY&gt;</text>
+<text x="2287.5" y="269.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">auto-created for a</text>
+<text x="2287.5" y="283.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">new ISO country</text>
+<rect x="2415" y="90" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="2502.5" y="111.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">GOLD.V_INDIA, V_USA ...</text>
+<text x="2502.5" y="125.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">country views, no storage</text>
+<text x="2502.5" y="139.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">(ready alternative)</text>
+<rect x="2415" y="200" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="2502.5" y="221.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">GOLD.V_MEMBER_HISTORY</text>
+<text x="2502.5" y="235.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">full timeline,</text>
+<text x="2502.5" y="249.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">country moves</text>
+<rect x="2415" y="375" width="175" height="62" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
+<text x="2502.5" y="396.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">VW_MEMBER_REDEMPTIONS</text>
+<text x="2502.5" y="410.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">current country +</text>
+<text x="2502.5" y="424.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">COUNTRY_AT_TXN</text>
 <rect x="265" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
 <text x="352.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CTL.RUN_REQUEST</text>
 <text x="352.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">+ FEED_WATERMARK</text>
@@ -161,27 +154,27 @@
 <text x="567.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CTL.FILE_REGISTRY</text>
 <text x="567.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">checksum, H header count,</text>
 <text x="567.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">status, run_id</text>
-<rect x="910" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
-<text x="997.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">REF.ISO_COUNTRY</text>
-<text x="997.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">+ REF.TIER</text>
-<text x="997.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">AU-&gt;AUS, PHIL-&gt;PHL</text>
+<rect x="695" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="782.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">REF.ISO_COUNTRY</text>
+<text x="782.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">+ REF.TIER</text>
+<text x="782.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">AU-&gt;AUS, PHIL-&gt;PHL</text>
+<rect x="1125" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="1212.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">SILVER.REJECTS</text>
+<text x="1212.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">reason code = DQ rule</text>
+<text x="1212.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">thresholds: CTL.DQ_THRESHOLD</text>
 <rect x="1340" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
-<text x="1427.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">STG.REJECTS</text>
-<text x="1427.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">reason code = DQ rule</text>
-<text x="1427.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">thresholds: CTL.DQ_THRESHOLD</text>
-<rect x="1555" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
-<text x="1642.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CTL.PIPELINE_RUN</text>
-<text x="1642.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">+ STEP_LOG</text>
-<text x="1642.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">rows per step, who, when</text>
-<rect x="1770" y="548" width="390" height="76" rx="8" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.8" stroke-dasharray="6 4"/>
-<text x="1965.0" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Notifications</text>
-<text x="1965.0" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">1 run summary email per run (OK / WARN / FAIL)</text>
-<text x="1965.0" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">immediate: failed, files missing, overdue, cost</text>
-<text x="1965.0" y="611.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">CTL.NOTIFICATION_CONFIG + ALERT_LOG</text>
-<rect x="2200" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
-<text x="2287.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CTL.COUNTRY_CONTROL</text>
-<text x="2287.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">tables, aliases,</text>
-<text x="2287.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">on/off switch per country</text>
+<text x="1427.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CTL.PIPELINE_RUN</text>
+<text x="1427.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">+ STEP_LOG</text>
+<text x="1427.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">rows per step, who, when</text>
+<rect x="1555" y="548" width="390" height="76" rx="8" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.8" stroke-dasharray="6 4"/>
+<text x="1750.0" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">Notifications</text>
+<text x="1750.0" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">1 run summary email per run (OK / WARN / FAIL)</text>
+<text x="1750.0" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">immediate: failed, files missing, overdue, cost</text>
+<text x="1750.0" y="611.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">CTL.NOTIFICATION_CONFIG + ALERT_LOG</text>
+<rect x="1985" y="548" width="175" height="62" rx="8" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="2072.5" y="569.0" font-size="11.5" font-weight="bold" text-anchor="middle" fill="#111827">CTL.COUNTRY_CONTROL</text>
+<text x="2072.5" y="583.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">tables, aliases,</text>
+<text x="2072.5" y="597.0" font-size="10.5" font-weight="normal" text-anchor="middle" fill="#111827">on/off switch per country</text>
 <rect x="323.7" y="223.0" width="57.6" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
 <text x="352.5" y="234.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">read via</text>
 <rect x="437.4" y="120.0" width="45.2" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
@@ -194,30 +187,24 @@
 <text x="520.0" y="389.0" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">triggers</text>
 <rect x="311.3" y="501.5" width="82.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
 <text x="352.5" y="513.0" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">mode + range</text>
-<rect x="655.5" y="246.5" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="675.0" y="258.0" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">loads</text>
-<rect x="655.5" y="341.5" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="675.0" y="353.0" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">loads</text>
+<rect x="655.5" y="250.0" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="675.0" y="261.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">loads</text>
+<rect x="655.5" y="345.0" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="675.0" y="356.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">loads</text>
 <rect x="501.5" y="435.0" width="132.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
 <text x="567.5" y="446.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">register, skip dupes</text>
-<rect x="962.5" y="472.0" width="70.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="997.5" y="483.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">ISO lookup</text>
-<rect x="1515.5" y="253.0" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="1535.0" y="264.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">valid</text>
-<rect x="1515.5" y="348.0" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="1535.0" y="359.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">valid</text>
-<rect x="1401.8" y="445.0" width="51.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="1427.5" y="456.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">invalid</text>
-<rect x="1457.4" y="422.0" width="45.2" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="1480.0" y="433.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">counts</text>
-<rect x="2011.4" y="507.0" width="169.2" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="2096.0" y="518.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">hold disabled, onboard new</text>
-<rect x="2053.0" y="258.5" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="2072.5" y="270.0" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">clone</text>
-<rect x="2282.6" y="498.0" width="94.8" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="2330.0" y="509.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">enabled tables</text>
-<rect x="2240.8" y="454.0" width="113.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="2297.5" y="465.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">join on member_id</text>
-<rect x="1714.3" y="571.0" width="51.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
-<text x="1740.0" y="582.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">summary</text>
-<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo1MDFhMzMwNi0zMmY0LTQzMzAtYjcyNi1lNGE2N2JlOWU0NzgAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaK70qRvkyvwh6ocBSSSM2zUAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDoyNzA2N2IxYi1lNjQ3LTQxNjUtOTgzMy1hODg1Yzc2N2Q1Y2JscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNovOMtM2sUoClAgDWJiG/hAAAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggRYZuAVPNNZPB2XoHMjFlXtyc5KyLfx6d/b88HG1veZykZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaMHtYSdNhLuIRr+NMb1lCHcAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIOXklb15J4Z57igfISqP1iyZIs/Tn8amBkTMn2C0eLpsZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GWhvZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjUwMWEzMzA2LTMyZjQtNDMzMC1iNzI2LWU0YTY3YmU5ZTQ3OC9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjRjN2IyYjRjLTE1YmItNDQxZi1hY2YzLWVjNDlmMmJmNmJiM3JjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBFhm4BU801k8HZegcyMWVe3JzkrIt/Hp39vzwcbW95nKJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggUls9XoJ6uStIsKA01DT12butX3J9OfZfycLZtv+qWAGiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggpUl/slsEu9qUoQgR0xbBD26FmcZRDzNffvEr9NdfAg50Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQIy0VgjHudm5MzSnAawKi4LzcBUmzpywBkd4JM+jgP+Z+KLgQDFZZrJ1sb/Mq0/N2OyWefqOKuODqac4p/biMzQ=</c2pa:manifest></metadata></svg>
+<rect x="801.0" y="512.0" width="70.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="836.0" y="523.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">ISO lookup</text>
+<rect x="1186.8" y="445.0" width="51.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="1212.5" y="456.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">invalid</text>
+<rect x="1247.4" y="420.0" width="45.2" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="1270.0" y="431.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">counts</text>
+<rect x="1623.0" y="276.5" width="39.0" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="1642.5" y="288.0" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">clone</text>
+<rect x="1984.8" y="492.0" width="175.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="2072.5" y="503.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">enabled tables, onboard new</text>
+<rect x="1908.3" y="398.0" width="113.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="1965.0" y="409.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">join on member_id</text>
+<rect x="1499.3" y="571.0" width="51.4" height="15" rx="3" fill="#FFFFFF" opacity="0.9"/>
+<text x="1525.0" y="582.5" font-size="11" fill="#1F2937" font-style="italic" text-anchor="middle">summary</text>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTpmYWRiM2MxNy04MTYzLTRkYWMtYTQ2Yy1kOTZiZjMxZWZjYzMAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaHnrzbIJmFbD6R2mnMBMd2YAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDplNmIwYWZhNS1iODE0LTQ5ODQtOGViOC04MzhlZWY4M2MxNDlscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoXVTsKLQncSvJAxWSN3oy+wAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggkJ5xGMiy3gFPBf7TAJcO+PBn+6ZfD5Z3YCdzWR5aqPqkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaCi05DQhG/7CN2BMrWShaTAAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYICNhPpAcPnS8AZJqMZ6knmlhna3/6nJ3XXeEbnyzkyAcZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GWOUZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOmZhZGIzYzE3LTgxNjMtNGRhYy1hNDZjLWQ5NmJmMzFlZmNjMy9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjAwYmIxZGRhLWY4YzctNGM5YS1iMGQ1LTkzMmI2NjlmMzE2MXJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCCQnnEYyLLeAU8F/tMAlw748Gf7pl8PlndgJ3NZHlqo+qJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFgg0Oslra8qkeUHM6MbltOaRCuOnl8+9goeflI5zVaFDMmiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggaAGkZn0qtL5U1ru5DWFvf59JoWE9YvH8rj1faCXUPUx0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQFDpwa0//CTeb5IZLfzWr9gpvlcwg6snST9uig2hANnYFv5uvG1eVCMKINye2IovWwdEjYmW2OSmzjnedq/iI4c=</c2pa:manifest></metadata></svg>

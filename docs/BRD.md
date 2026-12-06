@@ -47,7 +47,7 @@ Volume target: **billions of records per day across both feeds.**
 - Split members into per-country target tables with "latest record wins".
 - Flatten the JSON redemption feed into a queryable table; define the join to members.
 - Data validations: mandatory fields, key uniqueness, format/domain checks, plus checks for issues seen in the sample data.
-- DDL for raw, staging and country tables (Snowflake dialect as the reference target).
+- DDL for raw, staging and country tables (Snowflake dialect as the reference target). In the design these map to the Bronze, Silver and Gold layers (PRD §5).
 - A local runtime (DuckDB) so the full pipeline can be run and walked through on sample data without a cloud account.
 - Automated tests (test-first) and small, incremental git commits.
 
@@ -101,7 +101,7 @@ These are why validation is a first-class requirement. Full technical list is in
 - **Security**: member data is PII (name, DOB); access to country tables is restricted by role.
 - **Maintainability**: clean code, automated tests, documented decisions.
 
-## 9. Deliverables
+## 9. Expected outputs
 
 1. DDL for raw/landing, staging and country-specific target tables (Snowflake).
 2. Staging load with derived `Age` and `Stale_Member` columns.

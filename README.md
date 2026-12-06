@@ -11,7 +11,7 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 | [BRD.md](docs/BRD.md) | Why: business problem, objectives, rules, scope |
 | [PRD.md](docs/PRD.md) | What and how: architecture, data model, requirements with acceptance criteria, DQ rules, milestones |
 | [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, open questions for stakeholders |
-| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start) |
+| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start; ADR-013 medallion layers with SCD2 history) |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed architecture diagram (SVG, editable draw.io and Mermaid) |
 | [docs/diagrams/](docs/diagrams/) | Architecture diagram sources (draw.io, Mermaid, SVG) |
 
@@ -21,12 +21,12 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 
 
 ```
- members_YYYYMMDD_*.txt ─┐                                         ┌─► COUNTRY.TABLE_INDIA
-                         ├─► RAW ─► STAGING ─► DQ gate ─► CORE ────┼─► COUNTRY.TABLE_USA
- redemptions_*.json ─────┘   (as-is) (typed,   │         MEMBER_   └─► ... (one per CTL.COUNTRY_CONTROL row,
-                                      Age,     ▼         MASTER          enabled countries only)
-                                      Stale)  STG.REJECTS (latest   CORE.REDEMPTION ─► VW_MEMBER_REDEMPTIONS
-                                                          wins)      (flattened, deduped)
+ members_YYYYMMDD_*.txt ─┐   BRONZE        SILVER                                       GOLD
+                         ├─► (as-is,  ─► cleansing views ─► DQ gate ─► one SCD2 MERGE ─► GOLD.TABLE_INDIA, GOLD.TABLE_USA, ...
+ redemptions_*.json ─────┘   transient,  (typed, Age,        │          MEMBER_HISTORY     (one per CTL.COUNTRY_CONTROL row,
+                             TT 1 day)    Stale, flags)      ▼          V_MEMBER_CURRENT    enabled countries, TT 11 days)
+                                                       SILVER.REJECTS   REDEMPTION       GOLD views: per country, V_MEMBER_HISTORY,
+                                                                        (TT 7 days)      VW_MEMBER_REDEMPTIONS
 
  CTL: run requests + watermark, PIPELINE_RUN, STEP_LOG, FILE_REGISTRY, COUNTRY_CONTROL, DQ thresholds, alerts
       → one run summary email per run, immediate alerts for failures / missing files / overdue / cost
@@ -36,8 +36,9 @@ Key design choices (details in PRD §2–§3):
 - **ELT in the warehouse**: set-based SQL scales to billions of rows; Python only orchestrates and validates config.
 - **Azure Blob landing + Snowflake external stage**: files never pass through a server of ours; S3/GCS would only change the stage definition.
 - **Snowflake for production, DuckDB locally**: same logic, two dialects. Tests and local runs work on a laptop with no cloud account.
-- **RAW stores everything as strings**: one bad value never fails a billion-row load; bad rows are rejected later with a reason.
-- **Member master + country tables**: one row per member in `CORE.MEMBER_MASTER`, then routed. A member can never be in two country tables.
+- **Medallion layers**: Bronze (as received), Silver (cleansed, one SCD2 member history), Gold (country tables). No staging copy and no separate master, so each member version is stored once.
+- **Bronze stores everything as strings**: one bad value never fails a billion-row load; bad rows are rejected later with a reason.
+- **History in Silver, tables in Gold**: `SILVER.MEMBER_HISTORY` keeps every version (country moves included) and `V_MEMBER_CURRENT` gives one row per member; Gold country tables are loaded from it, with views ready as the zero-storage alternative. A member can never be in two country tables.
 - **Incremental and idempotent**: file checksums in `CTL.FILE_REGISTRY`, MERGE everywhere, `as_of` = feed business date.
 - **Operable**: one entry point `SP_RUN_LOAD` (INCREMENTAL / RANGE / FULL, dry run), run and step audit, rejects with thresholds, a per-country on/off switch, zero-copy snapshots with one-call rollback, and one run summary email per run plus immediate alerts for urgent events.
 - **Config-driven countries**: a new valid ISO country gets its table created and registered in `CTL.COUNTRY_CONTROL` automatically; aliases like `AU`, `PHIL` and the on/off switch live there too.
@@ -45,13 +46,13 @@ Key design choices (details in PRD §2–§3):
 ## Scaling to billions of rows/day (production)
 
 1. Source drops compressed, split files (100–250 MB each) into **Azure Blob Storage (ADLS Gen2)** under `/members/feed_date=YYYYMMDD/` and `/redemptions/feed_date=YYYYMMDD/`. Snowflake reads them through an **external stage** with a **storage integration** (no keys in SQL) ([DECISIONS.md](docs/DECISIONS.md) ADR-004).
-2. **Event-driven start:** Azure Event Grid → Storage Queue → a Snowflake notification integration keeps the stage's directory table current; a triggered task starts the run as soon as both feeds' `_SUCCESS` markers land, with a CRON run at the cut-off as a safety net ([DECISIONS.md](docs/DECISIONS.md) ADR-012). The **Snowflake Tasks** DAG then runs one **batch `COPY INTO`** per `feed_date`, which loads all of the day's files in parallel into RAW; already-loaded files are skipped. **Snowpipe** auto-ingest is the fallback if files ever arrive continuously ([DECISIONS.md](docs/DECISIONS.md) ADR-003).
-3. Staging, DQ and MERGE run as set-based SQL on a dedicated warehouse, resized up for RANGE/FULL runs and back down after (suspends when idle).
+2. **Event-driven start:** Azure Event Grid → Storage Queue → a Snowflake notification integration keeps the stage's directory table current; a triggered task starts the run as soon as both feeds' `_SUCCESS` markers land, with a CRON run at the cut-off as a safety net ([DECISIONS.md](docs/DECISIONS.md) ADR-012). The **Snowflake Tasks** DAG then runs one **batch `COPY INTO`** per `feed_date`, which loads all of the day's files in parallel into Bronze; already-loaded files are skipped. **Snowpipe** auto-ingest is the fallback if files ever arrive continuously ([DECISIONS.md](docs/DECISIONS.md) ADR-003).
+3. Cleansing views, DQ and the Silver MERGE run as set-based SQL on a dedicated warehouse, resized up for RANGE/FULL runs and back down after (suspends when idle).
 4. Every step reads only the run's `feed_date` partitions; large tables are **clustered** on `(COUNTRY_CODE, FEED_DATE)`.
-5. **Retention follows recoverability**: RAW and STG are transient with 1 day of Time Travel (RAW reloads from the files in the stage), CORE keeps 7 days and country tables 4, and a zero-copy snapshot is taken before every big reload.
-6. MERGE only touches members whose `RECORD_HASH` changed, so cost follows daily change volume, not history.
+5. **Retention follows recoverability**: Bronze is transient with 1 day of Time Travel (it reloads from the files in the stage), Silver keeps 7 days and Gold 11 on permanent tables, and a zero-copy snapshot is taken before every big reload.
+6. The SCD2 MERGE and the Gold publish only touch members whose `RECORD_HASH` changed, so cost follows daily change volume, not history.
 7. JSON lands as `VARIANT` and is flattened with `LATERAL FLATTEN`; no pre-parsing service needed.
-8. Orchestrated by a **Snowflake Tasks DAG**, one run per `feed_date`: COPY tasks in parallel → stage → DQ gate → CORE → country tables, plus a finalizer task that always closes the run and alerts on failure. A failed DQ gate stops every downstream task. Re-run or backfill with `CALL SP_RUN_LOAD('RANGE', from, to)` (or `SP_RERUN('YYYYMMDD')`), preview with `dry_run => TRUE`; resume a failed run with `EXECUTE TASK T_ROOT_DAILY RETRY LAST` ([ARCHITECTURE.md](docs/ARCHITECTURE.md#orchestration-snowflake-tasks-dag)).
+8. Orchestrated by a **Snowflake Tasks DAG**, one run per `feed_date`: COPY tasks in parallel → DQ gate → Silver MERGE → Gold country tables, plus a finalizer task that always closes the run and alerts on failure. A failed DQ gate stops every downstream task. Re-run or backfill with `CALL SP_RUN_LOAD('RANGE', from, to)` (or `SP_RERUN('YYYYMMDD')`), preview with `dry_run => TRUE`; resume a failed run with `EXECUTE TASK T_ROOT_DAILY RETRY LAST` ([ARCHITECTURE.md](docs/ARCHITECTURE.md#orchestration-snowflake-tasks-dag)).
 
 ## Quick start *(after build)*
 
