@@ -33,3 +33,15 @@ def test_fr11_reset_deletes_the_database(tmp_path, fixtures):
     assert db.exists()
     assert main(["reset", "--db", str(db)]) == 0
     assert not db.exists()
+
+
+def test_a12_convert_excel_writes_a_member_file(tmp_path, capsys):
+    from pathlib import Path
+
+    workbook = Path(__file__).resolve().parents[2] / "data" / "sample" / "excel" / "USA.xlsx"
+    out = tmp_path / "usa.txt"
+    assert main(["convert-excel", str(workbook), "--out", str(out)]) == 0
+    lines = out.read_text().splitlines()
+    assert lines[0].startswith("|H|Member_Name|Member_Id")
+    assert len(lines) == 4
+    assert "wrote 3 members" in capsys.readouterr().out

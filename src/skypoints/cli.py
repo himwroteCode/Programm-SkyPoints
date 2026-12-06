@@ -33,6 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     reset = commands.add_parser("reset", help="delete the local DuckDB file")
     reset.add_argument("--db", default=DEFAULT_DB)
+
+    demo = commands.add_parser("demo", help="walk through the sample feeds day by day on a fresh database")
+    demo.add_argument("--db", default=DEFAULT_DB)
+
+    excel = commands.add_parser("convert-excel", help="convert an Excel sample to the member file layout")
+    excel.add_argument("workbook", type=Path)
+    excel.add_argument("--out", type=Path, required=True, help="member file to write")
     return parser
 
 
@@ -77,7 +84,29 @@ def cmd_reset(args: argparse.Namespace) -> int:
     return 0
 
 
-COMMANDS = {"run": cmd_run, "report": cmd_report, "reset": cmd_reset}
+def cmd_demo(args: argparse.Namespace) -> int:
+    from skypoints.demo import run_demo
+
+    run_demo(Path(args.db))
+    return 0
+
+
+def cmd_convert_excel(args: argparse.Namespace) -> int:
+    from skypoints.ingest.excel_adapter import convert_workbook, write_member_file
+
+    records = convert_workbook(args.workbook)
+    write_member_file(records, args.out)
+    print(f"wrote {len(records)} members to {args.out}")
+    return 0
+
+
+COMMANDS = {
+    "run": cmd_run,
+    "report": cmd_report,
+    "reset": cmd_reset,
+    "demo": cmd_demo,
+    "convert-excel": cmd_convert_excel,
+}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
