@@ -5,6 +5,7 @@ from __future__ import annotations
 import duckdb
 
 from skypoints.ingest.flat_file import ParsedFile
+from skypoints.ingest.json_feed import ParsedJson
 
 MEMBER_COLUMNS = (
     "MEMBER_NAME",
@@ -44,3 +45,13 @@ def load_member_file(con: duckdb.DuckDBPyConnection, parsed: ParsedFile, run_id:
         rows,
     )
     return parsed.detail_rows
+
+
+def load_redemption_file(con: duckdb.DuckDBPyConnection, parsed: ParsedJson, run_id: str) -> int:
+    """Insert one Bronze row per member object; returns the number of objects received."""
+    con.executemany(
+        "INSERT INTO BRONZE.REDEMPTION_RAW (RUN_ID, SOURCE_FILE, SOURCE_LINE_NO, FEED_DATE, PAYLOAD, RAW_TEXT) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [(run_id, parsed.source_file, r.line_no, parsed.feed_date, r.payload, r.raw_text) for r in parsed.rows],
+    )
+    return len(parsed.rows)

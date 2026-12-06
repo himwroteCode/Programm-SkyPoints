@@ -1,0 +1,19 @@
+-- SP_MERGE_REDEMPTIONS (FR-8): one row per TXN_ID; the latest feed date wins (status updates),
+-- except that a final status is never replaced by a non-final one (DQ-35).
+MERGE INTO SILVER.REDEMPTION t
+USING (
+    SELECT * FROM SILVER.V_REDEMPTION_FLAT
+    WHERE RUN_ID = $run_id AND DQ_REJECT_REASON IS NULL
+    QUALIFY row_number() OVER (PARTITION BY TXN_ID ORDER BY FEED_DATE DESC, SOURCE_LINE_NO DESC, ITEM_NO DESC) = 1
+) s
+ON t.TXN_ID = s.TXN_ID
+WHEN MATCHED AND s.FEED_DATE >= t.FEED_DATE
+             AND NOT (t.STATUS IN ({{ final_statuses }}) AND coalesce(s.STATUS, '') NOT IN ({{ final_statuses }}))
+THEN UPDATE SET
+    MEMBER_ID = s.MEMBER_ID, TXN_DATE = s.TXN_DATE, PARTNER = s.PARTNER, MILES_REDEEMED = s.MILES_REDEEMED,
+    STATUS = s.STATUS, DQ_WARNINGS = s.DQ_WARNINGS, SOURCE_FILE = s.SOURCE_FILE, FEED_DATE = s.FEED_DATE,
+    LAST_RUN_ID = $run_id, UPDATED_AT = current_timestamp
+WHEN NOT MATCHED THEN INSERT (TXN_ID, MEMBER_ID, TXN_DATE, PARTNER, MILES_REDEEMED, STATUS, DQ_WARNINGS,
+                              SOURCE_FILE, FEED_DATE, LAST_RUN_ID, UPDATED_AT)
+VALUES (s.TXN_ID, s.MEMBER_ID, s.TXN_DATE, s.PARTNER, s.MILES_REDEEMED, s.STATUS, s.DQ_WARNINGS,
+        s.SOURCE_FILE, s.FEED_DATE, $run_id, current_timestamp);

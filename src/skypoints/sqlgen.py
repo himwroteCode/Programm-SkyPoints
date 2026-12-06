@@ -29,9 +29,8 @@ def duckdb_macros(config: Config) -> dict[str, Macro]:
     stale_days = int(config.params["stale_after_days"])
     layout = config.member_layout
 
-    def to_date(expr: str, column: str) -> str:
-        fmt = STRPTIME_FORMATS[layout.column(column).format or "YYYYMMDD"]
-        return f"CASE WHEN regexp_full_match({expr}, '[0-9]{{8}}') THEN try_strptime({expr}, '{fmt}')::DATE END"
+    def to_date(expr: str, column: str) -> str:  # the column's format comes from member_layout.yaml
+        return parse_date(expr, layout.column(column).format or "YYYYMMDD")
 
     def fit(expr: str, column: str) -> str:
         col = layout.column(column)
@@ -39,7 +38,12 @@ def duckdb_macros(config: Config) -> dict[str, Macro]:
             return expr
         return f"CASE WHEN length({expr}) > {col.length} THEN NULL ELSE {expr} END"
 
+    def parse_date(expr: str, fmt: str) -> str:
+        pattern = STRPTIME_FORMATS[fmt]
+        return f"CASE WHEN regexp_full_match({expr}, '[0-9]{{8}}') THEN try_strptime({expr}, '{pattern}')::DATE END"
+
     return {
+        "PARSE_DATE": parse_date,
         "CLEAN": lambda expr: f"CASE WHEN upper(trim({expr})) IN ('', 'NULL') THEN NULL ELSE trim({expr}) END",
         "TO_DATE": to_date,
         "FIT": fit,

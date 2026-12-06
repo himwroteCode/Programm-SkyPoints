@@ -59,19 +59,28 @@ def check_member_file_rules(con: duckdb.DuckDBPyConnection, run_id: str, config:
             raise FileRejected(rule.id, rule.description)
 
 
-def record_results(con: duckdb.DuckDBPyConnection, run_id: str, feed: str, config: Config) -> None:
-    """One CTL.DQ_RESULTS row per rule of the feed: rows failing it in this run."""
-    table = "SILVER.STG_MEMBER" if feed == "MEMBER" else "SILVER.STG_REDEMPTION"
-    checked = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+RUN_ROWS = {
+    "MEMBER": "SILVER.STG_MEMBER",
+    "REDEMPTION": "(SELECT * FROM SILVER.V_REDEMPTION_FLAT WHERE RUN_ID = $run_id)",
+}
+
+
+def record_results(
+    con: duckdb.DuckDBPyConnection, run_id: str, feed: str, config: Config, levels: tuple[str, ...] = ("ROW", "SET")
+) -> None:
+    """One CTL.DQ_RESULTS row per rule of the feed and level: rows failing it in this run."""
+    table = RUN_ROWS[feed]
+    run = {"run_id": run_id} if "$run_id" in table else {}
+    checked = con.execute(f"SELECT count(*) FROM {table} t", run).fetchone()[0]
     seen: set[tuple[str, str]] = set()
     for rule in load_rules(config):
-        if rule.feed != feed or (rule.id, rule.severity) in seen:
+        if rule.feed != feed or rule.level not in levels or (rule.id, rule.severity) in seen:
             continue  # generated column rules share one id per severity (DQ-4)
         seen.add((rule.id, rule.severity))
         if rule.fails_when:
             column = "DQ_REJECT_REASON = $id" if rule.severity == "REJECT" else "list_contains(DQ_WARNINGS, $id)"
-            failed = con.execute(f"SELECT count(*) FROM {table} WHERE {column}", {"id": rule.id}).fetchone()[0]
-        elif rule.sql and rule.level != "FILE":
+            failed = con.execute(f"SELECT count(*) FROM {table} t WHERE {column}", {"id": rule.id, **run}).fetchone()[0]
+        elif rule.sql:
             failed = _query(con, rule, config, run_id)
         else:
             continue
@@ -113,3 +122,20 @@ def run_member_gate(con: duckdb.DuckDBPyConnection, run_id: str, config: Config)
     result = GateResult("MEMBER", received, rejected, held)
     check_threshold(result, config)
     return result
+
+
+def run_redemption_gate(con: duckdb.DuckDBPyConnection, run_id: str, config: Config) -> GateResult:
+    run_file(con, "31_dq_redemptions.sql", config, {"run_id": run_id})
+    record_results(con, run_id, "REDEMPTION", config)
+    received, rejected = con.execute(
+        "SELECT count(*), count(DQ_REJECT_REASON) FROM SILVER.V_REDEMPTION_FLAT WHERE RUN_ID = $r", {"r": run_id}
+    ).fetchone()
+    result = GateResult("REDEMPTION", received, rejected, 0)
+    check_threshold(result, config)
+    return result
+
+
+def record_cross_results(con: duckdb.DuckDBPyConnection, run_id: str, config: Config) -> None:
+    """Cross-feed / cross-layer warnings, counted once Silver holds the run's data (DQ-24, DQ-35, DQ-37)."""
+    for feed in RUN_ROWS:
+        record_results(con, run_id, feed, config, levels=("CROSS",))

@@ -17,7 +17,7 @@ _PARAM = re.compile(r"\$(\w+)")
 _STATEMENT_END = re.compile(r";[ \t]*(?:--[^\n]*)?$", re.MULTILINE)
 
 SCHEMA_FILES = ("00_schemas.sql", "01_bronze.sql", "02_silver.sql", "03_ctl.sql")
-VIEW_FILES = ("20_silver_views.sql",)
+VIEW_FILES = ("20_silver_views.sql", "21_redemption_view.sql")
 
 
 def connect(path: str | Path = ":memory:") -> duckdb.DuckDBPyConnection:
@@ -100,3 +100,4 @@ def bootstrap(con: duckdb.DuckDBPyConnection, config: Config) -> None:
     from skypoints.transform.publish_gold import ensure_gold
 
     ensure_gold(con, config)
+    run_file(con, "72_gold_redemption_view.sql", config)

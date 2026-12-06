@@ -137,6 +137,80 @@ rules:
       WHERE DOB IS NOT NULL
       GROUP BY upper(MEMBER_NAME), DOB HAVING count(DISTINCT MEMBER_ID) > 1
 
+  # ---- redemption feed: row level, in precedence order ---------------------------------------------
+  - id: DQ-20
+    description: JSON object parses and has member_id and txn_id
+    feed: REDEMPTION
+    level: ROW
+    severity: REJECT
+    reject_class: SOURCE_FIX
+    fails_when: NOT PAYLOAD_OK OR MEMBER_ID IS NULL OR TXN_ID IS NULL
+  - id: DQ-34
+    description: Payload feed_date equals the feed date of the file
+    feed: REDEMPTION
+    level: ROW
+    severity: REJECT
+    reject_class: SOURCE_FIX
+    fails_when: PAYLOAD_FEED_DATE IS DISTINCT FROM FEED_DATE
+  - id: DQ-21
+    description: miles_redeemed is a positive integer and txn_date a valid YYYYMMDD date
+    feed: REDEMPTION
+    level: ROW
+    severity: REJECT
+    reject_class: SOURCE_FIX
+    fails_when: MILES_REDEEMED IS NULL OR MILES_REDEEMED <= 0 OR TXN_DATE IS NULL
+  - id: DQ-21
+    description: status is a known redemption status
+    feed: REDEMPTION
+    level: ROW
+    severity: WARN
+    fails_when: STATUS IS NULL OR STATUS NOT IN ({{ redemption_statuses }})
+  - id: DQ-23
+    description: txn_date is not after the feed date
+    feed: REDEMPTION
+    level: ROW
+    severity: WARN
+    fails_when: TXN_DATE > FEED_DATE
+
+  # ---- redemption feed: set and cross-feed level -------------------------------------------------------
+  - id: DQ-22
+    description: txn_id unique within a feed (latest line wins)
+    feed: REDEMPTION
+    level: SET
+    severity: WARN
+    sql: |
+      SELECT SOURCE_FILE, TXN_ID FROM SILVER.V_REDEMPTION_FLAT
+      WHERE RUN_ID = $run_id AND TXN_ID IS NOT NULL
+      GROUP BY SOURCE_FILE, TXN_ID HAVING count(*) > 1
+  - id: DQ-24
+    description: Redemption member_id exists in SILVER.V_MEMBER_CURRENT (orphan; resolves when the member arrives)
+    feed: REDEMPTION
+    level: CROSS
+    severity: WARN
+    sql: |
+      SELECT DISTINCT f.TXN_ID FROM SILVER.V_REDEMPTION_FLAT f
+      LEFT JOIN SILVER.V_MEMBER_CURRENT m ON m.MEMBER_ID = f.MEMBER_ID
+      WHERE f.RUN_ID = $run_id AND f.DQ_REJECT_REASON IS NULL AND m.MEMBER_ID IS NULL
+  - id: DQ-35
+    description: A final status (COMPLETED, CANCELLED, FAILED) is not replaced by a non-final one; update skipped
+    feed: REDEMPTION
+    level: CROSS
+    severity: WARN
+    sql: |
+      SELECT DISTINCT f.TXN_ID FROM SILVER.V_REDEMPTION_FLAT f
+      JOIN SILVER.REDEMPTION t ON t.TXN_ID = f.TXN_ID
+      WHERE f.RUN_ID = $run_id AND f.DQ_REJECT_REASON IS NULL AND f.FEED_DATE >= t.FEED_DATE
+        AND t.STATUS IN ({{ final_statuses }}) AND coalesce(f.STATUS, '') NOT IN ({{ final_statuses }})
+  - id: DQ-37
+    description: Redemption txn_date is on or after the member's enrollment date
+    feed: REDEMPTION
+    level: CROSS
+    severity: WARN
+    sql: |
+      SELECT DISTINCT f.TXN_ID FROM SILVER.V_REDEMPTION_FLAT f
+      JOIN SILVER.V_MEMBER_CURRENT m ON m.MEMBER_ID = f.MEMBER_ID
+      WHERE f.RUN_ID = $run_id AND f.DQ_REJECT_REASON IS NULL AND f.TXN_DATE < m.ENROLLMENT_DATE
+
   # ---- run level -----------------------------------------------------------------------------------
   - id: DQ-29
     description: Reject rate above the soft (warn) or hard (fail) limit in pipeline.yaml
