@@ -47,7 +47,7 @@ Volume target: **billions of records per day across both feeds.**
 - Split members into per-country target tables with "latest record wins".
 - Flatten the JSON redemption feed into a queryable table; define the join to members.
 - Data validations: mandatory fields, key uniqueness, format/domain checks, plus checks for issues seen in the sample data.
-- DDL for raw, staging and country tables (Snowflake dialect as the reference target). In the design these map to the Bronze, Silver and Gold layers (PRD §5).
+- DDL for raw, staging and country tables (Snowflake dialect as the reference target). In the design these are `BRONZE.MEMBER_PROFILE_RAW` (raw/landing), `SILVER.STG_MEMBER` (staging, with `Age` and `Stale_Member`) and the `GOLD` country tables (PRD §5).
 - A local runtime (DuckDB) so the full pipeline can be run and walked through on sample data without a cloud account.
 - Automated tests (test-first) and small, incremental git commits.
 

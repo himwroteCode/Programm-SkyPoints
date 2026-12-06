@@ -30,7 +30,8 @@ Build an **ELT pipeline** that ingests two daily feeds (pipe-delimited member pr
 
 - SQL is the primary transformation language (set-based, scales on the warehouse). Python orchestrates, parses config, runs validations and the CLI.
 - Snowflake DDL/DML lives in `sql/snowflake/`. DuckDB equivalents in `sql/duckdb/` are what tests execute. Keep the two dialects as close as possible and note differences in comments.
-- **Medallion layers (ADR-013):** `BRONZE` (as received, transient, Time Travel 1 day) → `SILVER` (cleansed and validated through views, then **one SCD2 member history table** with a current-row view, plus redemptions and rejects; permanent, Time Travel 7 days) → `GOLD` (per-country tables for consumers, plus zero-storage country views and a history view; permanent, Time Travel 11 days). There is **no persisted staging layer and no separate member master**: cleansing, casting, DQ and dedup run inside one MERGE from Bronze, so each member row is stored once in Silver and once in Gold. The `CTL` schema holds run control, audit, the file registry and country control (§5.3).
+- **Medallion layers (ADR-013):** `BRONZE` (as received, transient, Time Travel 1 day) → `SILVER` (cleansed, typed and derived into a **transient staging table** refilled every run, validated, then merged into **one SCD2 member history table** with a current-row view, plus redemptions and rejects; permanent, Time Travel 7 days) → `GOLD` (per-country tables for consumers, plus zero-storage country views and a history view; permanent, Time Travel 11 days). Silver starts with **`SILVER.STG_MEMBER`, the staging table**: transient and run-scoped, emptied and refilled on every run from the cleansing view, it holds the run's typed member rows with **`Age` and `Stale_Member` derived** and the DQ flags set. The DQ gate and the SCD2 MERGE both read it, so the cleansing logic runs once and both steps see exactly the same rows. It keeps no history and has no Time Travel; the permanent truth is `SILVER.MEMBER_HISTORY`. There is **no separate member master**: each member version is stored once in Silver and each current row once more in Gold. The `CTL` schema holds run control, audit, the file registry and country control (§5.3).
+- **Data quality is a framework, not a list of checks** (§3.10, §7, ADR-014): rules are defined once as SQL predicates in a catalogue and checked at five levels (file, row, set, cross-feed and cross-layer, run); every run records row counts per table and proves they add up; rejects have an owner class, a lifecycle and automated replay.
 - **Operability is part of the design, not an afterthought** (§3.2–§3.8): one entry point `SP_RUN_LOAD` with `INCREMENTAL` / `FULL` / `RANGE` modes and a dry run, run and step audit tables, a file registry, a rejects table with thresholds, a country control table with auto-onboarding and an on/off switch per country, warehouse sizing per mode, short Time Travel retention and zero-copy snapshots before big reloads, one run summary email per run plus immediate alerts for urgent events, and an event-driven start as soon as the day's files have landed (ADR-006 to ADR-012).
 
 Why not Spark: Snowflake is the target warehouse; Snowflake scales compute elastically and does the heavy lifting in SQL. Spark is mentioned in the README as an alternative for pre-processing if files ever arrive in a shape Snowflake can't COPY. (ADR-001 in `docs/DECISIONS.md`.)
@@ -83,12 +84,15 @@ The storage integration's service principal gets the *Storage Blob Data Reader* 
                   BRONZE.REDEMPTION_RAW     (VARIANT + lineage)         rows purged after RAW_KEEP_DAYS
             │     file manifest: CTL.FILE_REGISTRY (checksum, header count, status → no double loads)
             ▼
- [3] SILVER       views, no storage: SILVER.V_MEMBER_CLEANSED, SILVER.V_REDEMPTION_FLAT
+ [3] SILVER       views: SILVER.V_MEMBER_CLEANSED, SILVER.V_REDEMPTION_FLAT
                     (trim, NULLs, dates, country aliases, Age, Stale_Member, DQ flags, read straight from Bronze)
-            │     DQ gate → SILVER.REJECTS (reason code = DQ rule id), CTL.DQ_RESULTS, CTL.DQ_THRESHOLD
-            │     one SCD2 MERGE per run (CTEs: cleanse → dedup QUALIFY ROW_NUMBER → latest record wins → versions)
+            │     SILVER.STG_MEMBER  (staging: the run's member rows, typed, Age + Stale_Member, DQ flags;
+            │                         TRANSIENT, no Time Travel, INSERT OVERWRITE on every run)
+            │     DQ gate (rules from CTL.DQ_RULE, §7) → SILVER.REJECTS (reason code = DQ rule id, reject class),
+            │       CTL.DQ_RESULTS, CTL.DQ_THRESHOLD; open rejects whose cause is fixed are replayed (§3.10)
+            │     one SCD2 MERGE per run from STG_MEMBER (CTEs: dedup QUALIFY ROW_NUMBER → latest record wins → versions)
             ▼
-                  SILVER.MEMBER_HISTORY  (SCD2: VALID_FROM, VALID_TO, IS_CURRENT; the only stored member table)
+                  SILVER.MEMBER_HISTORY  (SCD2: VALID_FROM, VALID_TO, IS_CURRENT; the only permanent member table)
                   SILVER.V_MEMBER_CURRENT (view: IS_CURRENT = TRUE → exactly one row per member)
                   SILVER.REDEMPTION      (dedup by txn_id, latest status wins)
                   PERMANENT, Time Travel 7 days, zero-copy snapshot before FULL/RANGE
@@ -96,12 +100,15 @@ The storage integration's service principal gets the *Storage Blob Data Reader* 
  [4] GOLD         GOLD.TABLE_INDIA, GOLD.TABLE_USA, ...  (tables, registered in CTL.COUNTRY_CONTROL)
                     loaded from V_MEMBER_CURRENT; only changed members are touched, movers change table
                     new valid ISO country → table auto-created; disabled country → rows HELD
+                    publish checked in the same transaction: DQ-6, DQ-36 (= V_MEMBER_CURRENT per country), DQ-39 (flow balance)
+                    daily ageing refresh: Age / Stale_Member rewritten only where they flip (FR-21, DQ-38)
                   GOLD.V_INDIA, ... (zero-storage country views over V_MEMBER_CURRENT, the documented alternative)
                   GOLD.V_MEMBER_HISTORY (full timeline incl. country moves), GOLD.VW_MEMBER_REDEMPTIONS
                   PERMANENT, Time Travel 11 days
 
  Control (CTL)    RUN_REQUEST, FEED_WATERMARK, PIPELINE_RUN, STEP_LOG, FILE_REGISTRY, COUNTRY_CONTROL,
-                  DQ_RESULTS, DQ_THRESHOLD, PIPELINE_CONFIG, SNAPSHOT_REGISTRY, NOTIFICATION_CONFIG, ALERT_LOG
+                  DQ_RULE, COLUMN_SPEC, DQ_RESULTS, DQ_THRESHOLD, TABLE_STATS, AS_OF, PIPELINE_CONFIG,
+                  SNAPSHOT_REGISTRY, NOTIFICATION_CONFIG, ALERT_LOG
 ```
 
 Orchestration (production): **Snowflake Tasks** (ADR-005), one run per `feed_date`. Locally, the Python CLI runs the same steps in order.
@@ -114,18 +121,22 @@ flowchart LR
     root(["T_ROOT_DAILY - started by T_FILE_ARRIVAL, or CRON at cut-off as safety net - SP_START_RUN: take next CTL.RUN_REQUEST or INCREMENTAL, open CTL.PIPELINE_RUN, size warehouse, snapshot if FULL or RANGE"])
     loadMembers["T_LOAD_MEMBERS - register files in CTL.FILE_REGISTRY, COPY INTO BRONZE per feed_date folder"]
     loadRedemptions["T_LOAD_REDEMPTIONS - register files, COPY INTO BRONZE per feed_date folder"]
-    dqTask{"T_DQ_GATE - reads the Silver cleansing views - SILVER.REJECTS, DQ_RESULTS, thresholds, reconciliation - returns PUBLISH or DRY_RUN, fails the run if broken"}
+    stageTask["T_STAGE_MEMBERS - INSERT OVERWRITE SILVER.STG_MEMBER from the cleansing view for the run's feed dates - typed, Age, Stale_Member, DQ flags"]
+    dqTask{"T_DQ_GATE - reads SILVER.STG_MEMBER and the redemption view - SILVER.REJECTS, DQ_RESULTS, thresholds, reconciliation - returns PUBLISH or DRY_RUN, fails the run if broken"}
     silverMembers["T_MERGE_SILVER_MEMBERS - WHEN gate = PUBLISH - onboard new countries, one SCD2 MERGE, latest record wins"]
     silverRedemptions["T_MERGE_SILVER_REDEMPTIONS - WHEN gate = PUBLISH - dedup by txn_id"]
-    goldTask{"T_PUBLISH_GOLD - assert one current row per member, then route changed members to enabled country tables"}
-    finalTask(["T_FINALIZE - always runs - close run, advance watermark, size warehouse down, move files, purge Bronze, drop old snapshots, send run summary email"])
+    goldTask{"T_PUBLISH_GOLD - assert one current row per member, route changed members to enabled country tables, check Gold = current members per country and flow balance in the same transaction"}
+    ageTask["T_REFRESH_DERIVED - rewrite Age and Stale_Member in Gold only where they flip on the as-of date, check freshness"]
+    finalTask(["T_FINALIZE - always runs - close run, advance watermark, size warehouse down, move files, purge Bronze, drop old snapshots, write CTL.TABLE_STATS, expire, export and archive rejects, send run summary email"])
 
     arrival -.->|"EXECUTE TASK"| root
     root --> loadMembers & loadRedemptions
-    loadMembers & loadRedemptions --> dqTask
+    loadMembers --> stageTask
+    stageTask & loadRedemptions --> dqTask
     dqTask --> silverMembers & silverRedemptions
     silverMembers --> goldTask
-    goldTask -.-> finalTask
+    goldTask --> ageTask
+    ageTask -.-> finalTask
     silverRedemptions -.-> finalTask
 ```
 
@@ -140,10 +151,12 @@ flowchart LR
    - passes `RUN_ID` to the children with `SYSTEM$SET_RETURN_VALUE`. Child procedures read the run's parameters from `CTL.PIPELINE_RUN`.
    - If no date is ready, it ends without starting children and the next schedule (or a retry) picks the date up.
 2. The two COPY tasks run **in parallel**. Each reads only the run's `.../feed_date=YYYYMMDD/` folders into Bronze, after registering every file in `CTL.FILE_REGISTRY` and skipping duplicates (FR-14).
+2b. `T_STAGE_MEMBERS` refills the staging table: `INSERT OVERWRITE INTO SILVER.STG_MEMBER SELECT ... FROM SILVER.V_MEMBER_CLEANSED` for the run's feed dates (§3.9). Every member row of the run lands there, clean or not, with `AGE`, `STALE_MEMBER`, `DQ_REJECT_REASON`, `DQ_WARNINGS` and `IS_HELD` set, so the gate and the MERGE read one materialised result instead of evaluating the cleansing view twice (FR-3 to FR-5). `INSERT OVERWRITE` empties and loads in one transaction, so a retry simply rebuilds it.
 3. Every child task calls one stored procedure (`CALL SP_MERGE_SILVER_MEMBERS(:run_id)`, ...), so the SQL lives in versioned files, not inside task definitions. Each procedure writes one `CTL.STEP_LOG` row per step (FR-13).
-4. `T_DQ_GATE` reads the run's Bronze rows through the Silver cleansing views (no staging table is written), writes `SILVER.REJECTS` and `CTL.DQ_RESULTS`, and raises an error when a blocking rule fails (DQ-25 reconciliation, DQ-29 reject threshold, or a FAIL_FILE rule). Snowflake then **does not run any downstream task**, so nothing reaches Silver or Gold. On success it returns `PUBLISH`, or `DRY_RUN` for a dry run. The Silver tasks have `WHEN SYSTEM$GET_PREDECESSOR_RETURN_VALUE('T_DQ_GATE') = 'PUBLISH'`, so a dry run stops here with its preview written (FR-12).
-5. `T_MERGE_SILVER_MEMBERS` runs **one SCD2 MERGE** from Bronze (§3.9): it closes the current version of every changed member and inserts the new one. `T_PUBLISH_GOLD` then **asserts Silver is sound** (DQ-6: exactly one current row per member) and only then routes the changed members into the Gold country tables. If the assertion fails, Gold is not touched and the run fails; Silver can be rolled back from its snapshot or Time Travel.
-6. `T_FINALIZE` is a **finalizer task** (`FINALIZE = T_ROOT_DAILY`): it always runs, success or failure. It closes the run in `CTL.PIPELINE_RUN`, advances `CTL.FEED_WATERMARK` (successful non-dry runs only), resizes the warehouse back, moves loaded files to `processed/`, purges Bronze rows older than `RAW_KEEP_DAYS`, drops expired snapshots, starts the root again if another request is `QUEUED` and, last, sends the **run summary email** (§3.7). The root's `ERROR_INTEGRATION` (Azure Event Grid notification integration) sends the immediate failure alert.
+4. `T_DQ_GATE` reads the run's member rows from `SILVER.STG_MEMBER` and its redemptions through `SILVER.V_REDEMPTION_FLAT`, writes `SILVER.REJECTS` and `CTL.DQ_RESULTS`, and raises an error when a blocking rule fails (DQ-25 reconciliation, DQ-29 reject threshold, or a FAIL_FILE rule). Snowflake then **does not run any downstream task**, so nothing reaches Silver or Gold. On success it returns `PUBLISH`, or `DRY_RUN` for a dry run. The Silver tasks have `WHEN SYSTEM$GET_PREDECESSOR_RETURN_VALUE('T_DQ_GATE') = 'PUBLISH'`, so a dry run stops here with its preview written (FR-12).
+5. `T_MERGE_SILVER_MEMBERS` onboards new ISO countries, then runs **one SCD2 MERGE** from `SILVER.STG_MEMBER` (§3.9): it closes the current version of every changed member and inserts the new one. `T_PUBLISH_GOLD` then **asserts Silver is sound** (DQ-6: exactly one current row per member) and only then routes the changed members into the Gold country tables. If the assertion fails, Gold is not touched and the run fails; Silver can be rolled back from its snapshot or Time Travel. Inside the publish transaction it also checks **DQ-36** (each country table holds exactly the `V_MEMBER_CURRENT` rows of its country) and **DQ-39** (rows before + inserted − deleted = rows after, per table); a failure rolls the whole publish back, so consumers never see numbers that do not add up.
+5b. `T_REFRESH_DERIVED` moves `CTL.AS_OF` to the run's date (never backwards) and rewrites `AGE` and `STALE_MEMBER` in the Gold tables **only for members whose value flips** on that date: a birthday, or a last flight that just crossed 90 days (FR-21). **DQ-38** then asserts that no Gold row is out of date.
+6. `T_FINALIZE` is a **finalizer task** (`FINALIZE = T_ROOT_DAILY`): it always runs, success or failure. It closes the run in `CTL.PIPELINE_RUN`, advances `CTL.FEED_WATERMARK` (successful non-dry runs only), resizes the warehouse back, moves loaded files to `processed/`, purges Bronze rows older than `RAW_KEEP_DAYS`, drops expired snapshots, writes one `CTL.TABLE_STATS` row per table and country, handles rejects (expires old auto-retries, writes the source feedback file, archives closed rejects; §3.10), starts the root again if another request is `QUEUED` and, last, sends the **run summary email** (§3.7). The root's `ERROR_INTEGRATION` (Azure Event Grid notification integration) sends the immediate failure alert.
 7. Root task settings: `TASK_AUTO_RETRY_ATTEMPTS = 2`, `SUSPEND_TASK_AFTER_NUM_FAILURES = 3`, `ALLOW_OVERLAPPING_EXECUTION = FALSE` (one run at a time). Tasks run on a dedicated warehouse `WH_PIPELINE` (auto-suspend after the run); serverless tasks are an option.
 
 **Re-running and recovering**
@@ -155,7 +168,7 @@ flowchart LR
 
 **Local equivalent:** the Python CLI (`skypoints run --mode incremental|full|range --from ... --to ... [--dry-run]`) runs the same steps in the same order on DuckDB and writes the same `CTL` tables. It does not imitate the scheduler, warehouse sizing, Time Travel or clones (a snapshot locally is a copy of the DuckDB file).
 
-SQL files: `sql/snowflake/03_ctl.sql` (control tables and seed config), `08_landing_events.sql` (notification integration, stage directory, stream, `T_FILE_ARRIVAL`, `SP_ON_FILES_ARRIVED`), `20_silver_views.sql` (cleansing views), `40_merge_silver.sql` (SCD2 MERGE, redemptions), `50_publish_gold.sql` (Gold tables, country views, history view), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
+SQL files: `sql/snowflake/03_ctl.sql` (control tables and seed config), `08_landing_events.sql` (notification integration, stage directory, stream, `T_FILE_ARRIVAL`, `SP_ON_FILES_ARRIVED`), `20_silver_views.sql` (cleansing views), `25_stage_members.sql` (`SP_STAGE_MEMBERS`: refill `SILVER.STG_MEMBER`), `40_merge_silver.sql` (SCD2 MERGE, redemptions), `50_publish_gold.sql` (Gold tables, country views, history view), `90_tasks.sql` (tasks, `SP_START_RUN`, `SP_FINALIZE`), `91_run_load.sql` (`SP_RUN_LOAD`, `SP_RERUN`, `SP_SET_COUNTRY_ENABLED`, `SP_ROLLBACK_RUN`), `92_notifications.sql` (email integration, `SP_SEND_RUN_SUMMARY`, alerts, resource monitor), `95_retention.sql` (retention settings, purge and snapshot procedures). Tasks are created **suspended**; `ALTER TASK ... RESUME` is a deployment step (children first, root last).
 
 #### 3.2 Load control: one entry point, three modes, dry run (ADR-006)
 
@@ -185,7 +198,7 @@ CALL SP_RUN_LOAD(
 - A member whose latest record **predates the window** is untouched by a `RANGE` (correct, but worth saying when someone expects a "refresh" to reset everything).
 - `FULL` needs the files in hot or cool storage. Files already in the Azure **archive** tier must be rehydrated first (hours); `SP_RUN_LOAD` checks this and fails fast with the list of archived files.
 
-**Dry run:** the run loads Bronze, runs every DQ rule and threshold through the Silver cleansing views, then writes a preview to `CTL.STEP_LOG` (rows per country, rejects by reason, members that would get a new version or move country, new countries that would be onboarded) and stops. Files are registered with status `VALIDATED`; the next real run with the same checksums reuses those Bronze rows instead of loading again. No watermark change, no snapshot, no table creation.
+**Dry run:** the run loads Bronze, refills `SILVER.STG_MEMBER`, runs every DQ rule and threshold on it, then writes a preview to `CTL.STEP_LOG` (rows per country, rejects by reason, members that would get a new version or move country, new countries that would be onboarded) and stops. Files are registered with status `VALIDATED`; the next real run with the same checksums reuses those Bronze rows instead of loading again. No watermark change, no snapshot, no table creation.
 
 Control tables used here (DDL in §5.3): `CTL.RUN_REQUEST`, `CTL.FEED_WATERMARK`, `CTL.PIPELINE_RUN`.
 
@@ -215,8 +228,9 @@ WHEN MATCHED AND r.D > w.LAST_FEED_DATE AND :mode = 'INCREMENTAL'
 
 - **`CTL.PIPELINE_RUN`**: one row per run: mode, date range, country filter, dry run, status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `ROLLED_BACK`), who requested it and how (schedule, manual, retry), start/end time, warehouse size used, snapshot id, error message, totals.
 - **`CTL.STEP_LOG`**: one row per step (and per feed / country where it matters): rows read, inserted, updated, deleted, rejected, held, the step's `QUERY_ID` (to open the query profile) and timing. Row counts come from the DML result: `SELECT "number of rows inserted", "number of rows updated" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))` after a MERGE.
+- **`CTL.TABLE_STATS`**: one row per run, table and country: rows before, inserted, updated, deleted, rows after, whether the flow balances (DQ-39), and a small profile of the run's rows (stale %, null % of key columns). It answers "how big is each table now, and does today's number make sense?" (§3.10).
 - **`CTL.FILE_REGISTRY`**: one row per file: name, path, feed, `feed_date`, size, checksum, expected row count from the `H` header (or trailer / manifest, Q-21), rows loaded, status (`REGISTERED`, `VALIDATED`, `LOADED`, `DUPLICATE`, `SUPERSEDED`, `FAILED`), `RUN_ID`. It prevents double loads (same checksum already `LOADED` → `DUPLICATE`, skipped) and lets DQ-12/DQ-25 reconcile the header count against loaded rows. A file with a known name but a **new** checksum is a re-send: it is held with an alert unless the run is a `RANGE` with `force_reload`.
-- **`SILVER.REJECTS`**: one table for both feeds. A bad row is quarantined with its raw content, `REASON_CODE` (= DQ rule id, catalogued in `CTL.DQ_RULE`) and detail, instead of failing the load. `REPROCESS_STATUS` lets a fixed row be replayed.
+- **`SILVER.REJECTS`**: one table for both feeds. A bad row is quarantined with its raw content, `REASON_CODE` (= DQ rule id, catalogued in `CTL.DQ_RULE`) and detail, instead of failing the load. Each reject carries a class from its rule (`AUTO_RETRY`, `CONFIG_FIX`, `SOURCE_FIX`) and a status lifecycle; rows are replayed, sent back to the source, expired or archived by procedures, never edited by hand (§3.10).
 - **Thresholds** live in `CTL.DQ_THRESHOLD` (per feed, optionally per country or rule): e.g. "fail the run if more than 1% of member rows are rejected". The DQ gate compares `rejected / received` and raises DQ-29.
 
 ```sql
@@ -273,14 +287,19 @@ INSERT INTO CTL.COUNTRY_CONTROL (COUNTRY_CODE, COUNTRY_NAME, TARGET_TABLE, ALIAS
 SELECT DISTINCT i.ALPHA3, i.SHORT_NAME,
        'TABLE_' || REGEXP_REPLACE(UPPER(i.SHORT_NAME), '[^A-Z0-9]+', '_'),
        ARRAY_CONSTRUCT(i.ALPHA2, i.ALPHA3), :auto_enable, TRUE, :run_id, CURRENT_TIMESTAMP()
-FROM SILVER.V_MEMBER_CLEANSED s
+FROM SILVER.STG_MEMBER s
 JOIN REF.ISO_COUNTRY i ON UPPER(s.COUNTRY_RAW) IN (i.ALPHA3, i.ALPHA2, UPPER(i.SHORT_NAME))
 WHERE s.FEED_DATE BETWEEN :from_date AND :to_date
   AND NOT EXISTS (SELECT 1 FROM CTL.COUNTRY_CONTROL c WHERE c.COUNTRY_CODE = i.ALPHA3);
 -- then, for each new row: EXECUTE IMMEDIATE 'CREATE TABLE IF NOT EXISTS GOLD.' || target_table
 --                                          || ' LIKE GOLD.TABLE_TEMPLATE';
+-- then resolve the staged rows of the new countries, so the MERGE picks them up:
+--   UPDATE SILVER.STG_MEMBER s SET COUNTRY_CODE = c.COUNTRY_CODE, IS_HELD = NOT c.IS_ENABLED
+--   FROM CTL.COUNTRY_CONTROL c
+--   WHERE s.COUNTRY_CODE IS NULL AND c.CREATED_BY_RUN_ID = :run_id
+--     AND ARRAY_CONTAINS(s.COUNTRY_RAW::VARIANT, c.ALIASES);
 
--- Held rows: the cleansing view flags them, the Silver MERGE skips them (no UPDATE, no staging table)
+-- Held rows: the cleansing view flags them (IS_HELD, carried into SILVER.STG_MEMBER), the Silver MERGE skips them
 --   IS_HELD = COALESCE(NOT c.IS_ENABLED, FALSE)   -- c = CTL.COUNTRY_CONTROL joined on COUNTRY_CODE
 ```
 
@@ -292,9 +311,11 @@ Time Travel and Fail-safe are charged as storage of the micro-partitions a chang
 |---|---|---|---|---|
 | `BRONZE` | **Transient** | **1 day** | none | Can always be reloaded from the files in the stage; rows purged after `RAW_KEEP_DAYS` (default 7). 1 day is the transient maximum, and more would need a permanent table plus 7 days of Fail-safe: not worth it for reloadable data |
 | `SILVER` (member history, redemptions, rejects) | Permanent | **7 days** | 7 days (fixed by Snowflake) | The source of truth: the history cannot be rebuilt once old files have been deleted. Only one stored copy of each member version |
+| `SILVER.STG_MEMBER` (staging) | **Transient** | **0 days** | none | Run-scoped working table, emptied and refilled by every run from Bronze; nothing in it needs recovering |
 | `GOLD` (country tables) | Permanent | **11 days** | 7 days (fixed) | What consumers read; a longer window lets them see or restore what a table looked like over the last week and a half. Gold can also be rebuilt from `SILVER.V_MEMBER_CURRENT` at any time, which is why it does not need more |
 | `GOLD` views | Views | — | — | No storage at all |
-| `CTL` | Permanent | 7 days | 7 days | Small; audit trail |
+| `SILVER.REJECTS` | Permanent | 7 days | 7 days | Open rejects stay until replayed, superseded, expired or ignored; closed rejects and anything older than `REJECTS_KEEP_DAYS` (default 90) are unloaded to Blob `archive/rejects/` as Parquet and deleted (§3.10) |
+| `CTL` | Permanent | 7 days | 7 days | Small; audit trail. `CTL.TABLE_STATS` keeps `STATS_KEEP_DAYS` (default 400) for year-on-year trends |
 | Snapshots (`SNAP` schema) | Zero-copy clones (permanent) | 0 | — | Dropped after `SNAPSHOT_KEEP_DAYS` (default 7) |
 | Files in Blob | — | — | — | Lifecycle: `processed/` hot → cool after 7 days → archive after 90 days → delete per retention policy (Q-17) |
 
@@ -329,7 +350,7 @@ Clones share storage with their source only until the source changes, so a snaps
 #### 3.6 Partition-aware processing and warehouse sizing (ADR-010)
 
 - **Every step touches only the run's dates.** COPY reads only `feed_date=YYYYMMDD/` folders. The Silver cleansing views are always queried with `FEED_DATE BETWEEN :from AND :to` (and `RUN_ID`), which prunes Bronze micro-partitions because rows arrive in `feed_date` order. Gold publishing reads only members that got a new version in this run (`LAST_RUN_ID = :run_id` in `SILVER.MEMBER_HISTORY`).
-- **Clustering** on large tables: `SILVER.MEMBER_HISTORY` and `SILVER.REJECTS` use `CLUSTER BY (COUNTRY_CODE, FEED_DATE)` (low cardinality first, as Snowflake recommends). Bronze has no clustering key: natural load order already groups it by `FEED_DATE`, and automatic reclustering would cost credits on data purged within days. Gold tables hold one country, so they cluster by `FEED_DATE` only once they pass about 1 TB. Clustering health is checked with `SYSTEM$CLUSTERING_INFORMATION` and the "partitions scanned / total" of each step's `QUERY_ID` in `CTL.STEP_LOG`.
+- **Clustering** on large tables: `SILVER.MEMBER_HISTORY` uses `CLUSTER BY (COUNTRY_CODE, FEED_DATE)` and `SILVER.REJECTS` uses `CLUSTER BY (REASON_CODE, FEED_DATE)`, because replay, export and the steward's summary all filter by rule and date (low cardinality first, as Snowflake recommends). Bronze has no clustering key: natural load order already groups it by `FEED_DATE`, and automatic reclustering would cost credits on data purged within days. Gold tables hold one country, so they cluster by `FEED_DATE` only once they pass about 1 TB. Clustering health is checked with `SYSTEM$CLUSTERING_INFORMATION` and the "partitions scanned / total" of each step's `QUERY_ID` in `CTL.STEP_LOG`.
 - **Warehouse sizing per mode**: `SP_START_RUN` reads the size for the run's mode from `CTL.PIPELINE_CONFIG` and resizes `WH_PIPELINE`; `T_FINALIZE` (which always runs) sets it back. Because `WH_PIPELINE` is dedicated and runs are not allowed to overlap, a resize never affects other workloads.
 
 ```sql
@@ -360,9 +381,9 @@ Sizes are starting points to tune from the step timings in `CTL.STEP_LOG`. A lar
 |---|---|
 | Header | Overall status ✅ / ⚠ / ❌, `RUN_ID`, mode, date range, country filter, dry run, triggered by, start, end, duration |
 | Files | Per feed: files loaded, duplicates skipped, re-sends held, `H` header count vs loaded rows (match / mismatch) |
-| Per country | Rows read, inserted, updated, moved in / out, rejected, held, and the country's enabled flag |
-| Data quality | Reject % per feed against the soft (warning) and hard (fail) limits in `CTL.DQ_THRESHOLD`; top 5 reject reasons with counts |
-| Warnings | New countries onboarded; **daily reminder of every disabled country** (with `DISABLED_REASON` and `until_date`); volume ±30% vs the 7-day average per feed and per country (`VOLUME_DEVIATION_PCT`); orphan redemptions |
+| Per country | Rows read, inserted, updated, moved in / out, rejected, held, the country's enabled flag, and **rows in the Gold table after the run** against its 7-day trend (`CTL.TABLE_STATS`) |
+| Data quality | Reject % per feed against the soft (warning) and hard (fail) limits in `CTL.DQ_THRESHOLD`; top 5 reject reasons with counts; flow balance and Gold-vs-Silver checks (DQ-36, DQ-39); rejects replayed, sent to source, expired |
+| Warnings | New countries onboarded; **daily reminder of every disabled country** (with `DISABLED_REASON` and `until_date`); volume ±30% vs the 7-day average per feed and per country (`VOLUME_DEVIATION_PCT`); orphan redemptions; **reject backlog** by class with the oldest open reject against `REJECT_SLA_DAYS`; a DQ rule **firing for the first time** |
 | Cost | Warehouse and size used, credits consumed by the run (from `WAREHOUSE_METERING_HISTORY` / query history of the run's queries) |
 | State | Watermark before → after, snapshot taken (name, expiry), retention purges done |
 
@@ -505,12 +526,12 @@ Locally there are no events: `skypoints run` is started by hand, and `skypoints 
 
 #### 3.9 Silver SCD2 MERGE and Gold publish (ADR-013)
 
-Silver stores each member version **once**, in `SILVER.MEMBER_HISTORY`. Everything else on the member side is a view over it or a Gold table loaded from it. There is no staging table: cleansing, typing, derivations, DQ flags and dedup are CTEs and views read straight from Bronze, inside the same statement that writes Silver.
+Silver stores each member version **once**, in `SILVER.MEMBER_HISTORY`. Before that, each run **stages** its member rows: the cleansing view types and standardises Bronze, derives `Age` and `Stale_Member` and sets the DQ flags, and `SP_STAGE_MEMBERS` writes the result to the transient table `SILVER.STG_MEMBER` (emptied and refilled every run). The DQ gate and the SCD2 MERGE both read the staging table; dedup and latest-record-wins are CTEs inside the MERGE. Everything else on the member side is a view over the history or a Gold table loaded from it.
 
 ```sql
 -- 1. Cleansing view: Bronze → typed, standardised, derived, flagged (no storage)
 CREATE OR REPLACE VIEW SILVER.V_MEMBER_CLEANSED AS
-SELECT r.RUN_ID, r.SOURCE_FILE, r.SOURCE_LINE_NO, r.FEED_DATE,
+SELECT r.RUN_ID, r.SOURCE_FILE, r.SOURCE_LINE_NO, r.FEED_DATE, r.REPLAY_OF_REJECT_ID,
        NULLIF(TRIM(r.MEMBER_ID), '')                              AS MEMBER_ID,
        INITCAP(TRIM(r.MEMBER_NAME))                               AS MEMBER_NAME,
        TRY_TO_DATE(r.ENROLLMENT_DATE, 'YYYYMMDD')                 AS ENROLLMENT_DATE,
@@ -526,8 +547,11 @@ SELECT r.RUN_ID, r.SOURCE_FILE, r.SOURCE_LINE_NO, r.FEED_DATE,
        IFF(DAYS_SINCE_LAST_FLIGHT > 90, 'Y', 'N')                 AS STALE_MEMBER,                 -- FR-5
        SHA2(CONCAT_WS('|', MEMBER_NAME, ENROLLMENT_DATE, LAST_FLIGHT_DATE, TIER_CODE, AGENT_NAME,
                       STATE, c.COUNTRY_CODE, POST_CODE, DOB, IS_ACTIVE))      AS RECORD_HASH,
+       -- RECORD_HASH leaves out AGE / STALE_MEMBER: a derived value changing with time never creates a version
        COALESCE(NOT c.IS_ENABLED, FALSE)                          AS IS_HELD,                      -- FR-16
-       /* DQ_REJECT_REASON: first failing REJECT rule id (§7), NULL when the row is clean */
+       OBJECT_CONSTRUCT_KEEP_NULL(r.*)                            AS RAW_ROW,   -- the Bronze row as received, for rejects and replay
+       /* DQ_REJECT_REASON and DQ_WARNINGS are generated from config/dq_rules.yaml (§7.2), never hand-written:
+          DQ_REJECT_REASON = first failing REJECT rule id, NULL when the row is clean */
        ...                                                         AS DQ_REJECT_REASON,
        ...                                                         AS DQ_WARNINGS
 FROM BRONZE.MEMBER_PROFILE_RAW r
@@ -536,23 +560,31 @@ WHERE r.RECORD_TYPE = 'D';
 -- Always queried with FEED_DATE BETWEEN :from AND :to (and the run's files), so Bronze is pruned (§3.6).
 -- SILVER.V_REDEMPTION_FLAT does the same for redemptions with LATERAL FLATTEN (FR-8).
 
+-- 1b. Staging load (T_STAGE_MEMBERS → SP_STAGE_MEMBERS): the run's rows, typed and derived, written once
+INSERT OVERWRITE INTO SILVER.STG_MEMBER
+SELECT :run_id, v.*, CURRENT_TIMESTAMP()          -- column order as in the DDL (§5.2)
+FROM SILVER.V_MEMBER_CLEANSED v
+WHERE v.FEED_DATE BETWEEN :from_date AND :to_date
+  AND (:country IS NULL OR v.COUNTRY_CODE = :country);
+-- INSERT OVERWRITE empties and loads in one transaction: a re-run or RETRY LAST rebuilds it.
+
 -- 2. DQ gate (T_DQ_GATE): rejects to SILVER.REJECTS, counts to CTL.DQ_RESULTS, thresholds checked
 INSERT INTO SILVER.REJECTS (RUN_ID, FEED_TYPE, SOURCE_FILE, SOURCE_LINE_NO, FEED_DATE, COUNTRY_CODE,
                             RECORD_KEY, RAW_RECORD, REASON_CODE, SEVERITY)
-SELECT :run_id, 'MEMBER', SOURCE_FILE, SOURCE_LINE_NO, FEED_DATE, COUNTRY_CODE, MEMBER_ID,
-       OBJECT_CONSTRUCT_KEEP_NULL(*), DQ_REJECT_REASON, 'REJECT'
-FROM SILVER.V_MEMBER_CLEANSED
-WHERE FEED_DATE BETWEEN :from_date AND :to_date AND DQ_REJECT_REASON IS NOT NULL;
+SELECT :run_id, 'MEMBER', v.SOURCE_FILE, v.SOURCE_LINE_NO, v.FEED_DATE, v.COUNTRY_CODE, v.MEMBER_ID,
+       v.RAW_ROW, v.DQ_REJECT_REASON, 'REJECT'          -- + REJECT_CLASS and EXPIRES_ON from CTL.DQ_RULE (§3.10)
+FROM SILVER.STG_MEMBER v                               -- the run's staged rows
+WHERE v.DQ_REJECT_REASON IS NOT NULL
+  AND v.REPLAY_OF_REJECT_ID IS NULL;
+-- A replayed reject that fails again updates its original REJECTS row (RETRY_COUNT + 1) instead of adding one.
 -- above MAX_REJECT_PCT → the task returns 'BLOCK': the Silver and Gold tasks are skipped, the run fails (§3.7)
 
 -- 3. SCD2 MERGE (T_MERGE_SILVER_MEMBERS): one statement, the "union" pattern
 MERGE INTO SILVER.MEMBER_HISTORY t
 USING (
   WITH clean AS (
-    SELECT * FROM SILVER.V_MEMBER_CLEANSED
-    WHERE FEED_DATE BETWEEN :from_date AND :to_date
-      AND DQ_REJECT_REASON IS NULL AND NOT IS_HELD
-      AND (:country IS NULL OR COUNTRY_CODE = :country)
+    SELECT * FROM SILVER.STG_MEMBER                   -- staged once for this run (step 1b)
+    WHERE DQ_REJECT_REASON IS NULL AND NOT IS_HELD
   ),
   per_day AS (                         -- dedup: latest record per member and feed_date (DQ-6 in the source)
     SELECT * FROM clean
@@ -598,9 +630,19 @@ VALUES (s.MEMBER_ID, s.MEMBER_NAME, s.ENROLLMENT_DATE, s.LAST_FLIGHT_DATE, s.TIE
        s.SOURCE_FILE, s.SOURCE_LINE_NO, s.FEED_DATE, :run_id, CURRENT_TIMESTAMP());
 -- (Comparisons written as tuples for readability; the SQL file spells them out column by column.)
 
--- 4. Current view: exactly one row per member (asserted by DQ-6 before Gold is published)
+-- 4. Current view: exactly one row per member (asserted by DQ-6 before Gold is published).
+--    AGE and STALE_MEMBER are recomputed as of CTL.AS_OF (the latest member feed date published, never
+--    backwards; FR-21), so the current state never shows a value that was only true on the day the version
+--    arrived. MEMBER_HISTORY keeps the values as of each version's FEED_DATE (point in time).
 CREATE OR REPLACE VIEW SILVER.V_MEMBER_CURRENT AS
-SELECT * EXCLUDE (VALID_TO, IS_CURRENT, CLOSED_BY_RUN_ID) FROM SILVER.MEMBER_HISTORY WHERE IS_CURRENT;
+SELECT h.* EXCLUDE (VALID_TO, IS_CURRENT, CLOSED_BY_RUN_ID, AGE, STALE_MEMBER, DAYS_SINCE_LAST_FLIGHT),
+       DATEDIFF(year, h.DOB, a.AS_OF_DATE)
+         - IFF(TO_CHAR(h.DOB, 'MMDD') > TO_CHAR(a.AS_OF_DATE, 'MMDD'), 1, 0)          AS AGE,
+       DATEDIFF(day, h.LAST_FLIGHT_DATE, a.AS_OF_DATE)                                AS DAYS_SINCE_LAST_FLIGHT,
+       IFF(h.LAST_FLIGHT_DATE IS NULL OR DAYS_SINCE_LAST_FLIGHT > 90, 'Y', 'N')       AS STALE_MEMBER,
+       a.AS_OF_DATE
+FROM SILVER.MEMBER_HISTORY h CROSS JOIN CTL.AS_OF a          -- CTL.AS_OF holds one row
+WHERE h.IS_CURRENT;
 
 -- 5. Gold publish (T_PUBLISH_GOLD), per enabled country, only members changed by this run
 --    a) upsert the members whose current version is in this country
@@ -615,6 +657,7 @@ USING SILVER.V_MEMBER_CURRENT s
 WHERE s.MEMBER_ID = g.MEMBER_ID AND s.LAST_RUN_ID = :run_id AND s.COUNTRY_CODE <> 'IND';
 -- Both statements, for every country, run in one transaction, so a mover is never in two tables or none.
 -- Unchanged members are not touched, so Gold Time Travel only pays for real changes.
+--    c) still inside the transaction: DQ-6, DQ-36 and DQ-39 (§3.10); any failure → ROLLBACK, the run fails
 
 -- 6. Gold views: the zero-storage alternative and the history
 CREATE OR REPLACE VIEW GOLD.V_INDIA AS SELECT * FROM SILVER.V_MEMBER_CURRENT WHERE COUNTRY_CODE = 'IND';
@@ -629,13 +672,109 @@ FROM SILVER.REDEMPTION r
 LEFT JOIN SILVER.V_MEMBER_CURRENT m ON m.MEMBER_ID = r.MEMBER_ID
 LEFT JOIN SILVER.MEMBER_HISTORY  h ON h.MEMBER_ID = r.MEMBER_ID
       AND r.TXN_DATE >= h.VALID_FROM AND (r.TXN_DATE < h.VALID_TO OR h.VALID_TO IS NULL);
+
+-- 7. Ageing refresh (T_REFRESH_DERIVED, FR-21): only rows whose derived value flips are rewritten
+UPDATE CTL.AS_OF SET AS_OF_DATE = GREATEST(AS_OF_DATE, :to_feed_date), UPDATED_BY_RUN_ID = :run_id;
+UPDATE GOLD.TABLE_INDIA                                       -- loop over CTL.COUNTRY_CONTROL
+SET    AGE = <age as of :as_of>, STALE_MEMBER = <stale as of :as_of>, UPDATED_AT = CURRENT_TIMESTAMP()
+WHERE  AGE IS DISTINCT FROM <age as of :as_of>                  -- birthday today
+    OR STALE_MEMBER IS DISTINCT FROM <stale as of :as_of>;      -- last flight just crossed 90 days
+-- DQ-38: the same WHERE clause must now return 0 rows in every Gold table.
+-- The expressions are the ones in V_MEMBER_CURRENT, rendered from one SQL macro, so the two never disagree.
 ```
+
+**Why an ageing step.** Gold is published incrementally: only members with a new version are touched. `AGE` and `STALE_MEMBER` change with the calendar, not with the data, so without this step a member who last flew 80 days ago would stay `STALE_MEMBER = 'N'` until they happen to send a new record. The refresh rewrites only the members whose value flips that day (about 1/365 of members for birthdays, plus those crossing 90 days). Those rows are spread across the table, so many micro-partitions are rewritten; that is cheap for country tables sized by the member base (millions of rows, A-30). If a table ever reaches billions of rows, the documented alternative is to compute `AGE` and `STALE_MEMBER` in the Gold view at read time and stop storing them (ADR-014). `RECORD_HASH` excludes both columns, so ageing never adds a history version.
 
 **Why the history lives in Silver and the tables in Gold.** The history is the one thing that cannot be rebuilt once the old files are gone, so it is stored once, in the layer with 7 days of Time Travel and Fail-safe. The country tables are what the requirement asks for and what consumers read; they hold only the current version and can be rebuilt from `SILVER.V_MEMBER_CURRENT` at any time (`SP_REBUILD_GOLD`: one `INSERT OVERWRITE ... SELECT` per country from the view). The Gold views give the same data with no storage; switching a consumer from a table to a view is a one-line change if storage ever matters more than read speed.
 
 **Cost of the SCD2 MERGE.** A daily MERGE rewrites the micro-partitions that hold the closed versions, and Time Travel (7 days) plus Fail-safe (7 days) keep the replaced partitions. Clustering `MEMBER_HISTORY` by (`COUNTRY_CODE`, `FEED_DATE`) and touching only changed members keeps that to a small share of the table. The documented alternative is **insert-only** history (no `VALID_TO`/`IS_CURRENT` columns; versions ordered by a window in the views): no partition is ever rewritten, so Time Travel costs almost nothing, but every read of the current state pays for a window function. We start with the MERGE version because Gold and consumers read the current state every day (ADR-013).
 
 **Locally (DuckDB)** the same SQL runs with small dialect changes (`QUALIFY`, `MERGE` and `EXCLUDE` are supported; `TRY_TO_DATE` becomes `TRY_STRPTIME`), so the tests cover the real logic.
+
+#### 3.10 Data quality framework, run statistics and reject handling (ADR-014)
+
+**Five levels of checks.** Every rule in §7 belongs to one level, which decides where it runs and what a failure does:
+
+| Level | Question it answers | Examples | Runs in | On failure |
+|---|---|---|---|---|
+| File | Is this file structurally what we expect? | DQ-11..14, DQ-28, DQ-32 | `T_DQ_GATE`, before any row is judged | The whole file is rejected (`FAIL_FILE`) or skipped |
+| Row | Is this record valid on its own? | DQ-1..5, DQ-9, DQ-10, DQ-15..21, DQ-23, DQ-33, DQ-34 | Cleansing views, as one `DQ_REJECT_REASON` / `DQ_WARNINGS` expression | Row to `SILVER.REJECTS` (REJECT) or loaded with a warning (WARN) |
+| Set | Is the data consistent with itself? | DQ-6, DQ-7, DQ-8, DQ-22, DQ-31, DQ-38 | Gate (in-file), publish and refresh (tables) | WARN, or the run fails before consumers see it |
+| Cross-feed and cross-layer | Do the feeds and the layers agree? | DQ-24, DQ-25, DQ-35, DQ-36, DQ-37 | Gate and publish | WARN, or the publish is rolled back |
+| Run | Do the numbers add up and look normal? | DQ-26, DQ-29, DQ-30, DQ-39 | Gate, publish, finalizer | WARN in the summary, or the run fails |
+
+Rules are defined **once**, as SQL predicates in `config/dq_rules.yaml` (§7.2), and rendered into the DuckDB and Snowflake SQL, so the local tests and production run the same checks. Every check is set-based SQL; nothing evaluates rows one by one in Python (NFR-1).
+
+**Run statistics: do the numbers add up?** `CTL.STEP_LOG` already records what each step did. `CTL.TABLE_STATS` adds what each table **holds** after the run, one row per run × table × country (Silver `MEMBER_HISTORY`, `REDEMPTION`, `REJECTS` and every Gold table):
+
+- `ROWS_BEFORE`, `ROWS_INSERTED`, `ROWS_UPDATED`, `ROWS_DELETED`, `ROWS_AFTER`, `FLOW_BALANCED`;
+- `CURRENT_MEMBERS`, `STALE_PCT`, `NULL_PCT` (an object, e.g. `{"AGENT_NAME": 80.0, "DOB": 1.2}`) and `AS_OF_DATE`;
+- `AVG_7D_ROWS_AFTER` and `DEVIATION_PCT`, which feed the trend line in the run summary and DQ-30.
+
+**DQ-39, flow balance:** for every table, `ROWS_BEFORE + ROWS_INSERTED − ROWS_DELETED = ROWS_AFTER`. Reconciliation of the files (DQ-25: received = loaded + rejected + held) proves nothing was lost on the way **in**; flow balance proves nothing was lost or doubled on the way **into the tables**, which a file-level check cannot see (a MERGE that inserts a member twice, a delete that misses a mover).
+
+Why this stays cheap at billions of rows a day:
+
+- Insert, update and delete counts come from each DML result (`RESULT_SCAN(LAST_QUERY_ID())`): no extra scan.
+- Row counts before and after come from metadata (`COUNT(*)` on a table, or `INFORMATION_SCHEMA.TABLES.ROW_COUNT`), answered without a warehouse scan.
+- The profile (null %, stale %) is computed **only on the run's rows**, in the same pass as the DQ gate; for very large days the gate profiles a `SAMPLE (1)`. Full tables are never scanned for statistics.
+- Only aggregates are stored: a few hundred rows a day, kept for `STATS_KEEP_DAYS` (400) so year-on-year trends are possible.
+
+```sql
+-- Inside the Gold publish transaction, per country table (T_PUBLISH_GOLD)
+SET rows_before = (SELECT COUNT(*) FROM GOLD.TABLE_INDIA);           -- metadata, no scan
+MERGE INTO GOLD.TABLE_INDIA ...;  -- then: SELECT "number of rows inserted", "number of rows updated" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+DELETE FROM GOLD.TABLE_INDIA ...; -- then: "number of rows deleted"
+INSERT INTO CTL.TABLE_STATS (RUN_ID, TABLE_NAME, COUNTRY_CODE, ROWS_BEFORE, ROWS_INSERTED, ROWS_UPDATED,
+                             ROWS_DELETED, ROWS_AFTER, FLOW_BALANCED, CAPTURED_AT)
+SELECT :run_id, 'GOLD.TABLE_INDIA', 'IND', $rows_before, :ins, :upd, :del, n, n = $rows_before + :ins - :del, CURRENT_TIMESTAMP()
+FROM (SELECT COUNT(*) AS n FROM GOLD.TABLE_INDIA);
+-- DQ-39: any FLOW_BALANCED = FALSE → ROLLBACK
+-- DQ-36: (SELECT COUNT(*) FROM GOLD.TABLE_INDIA) = (SELECT COUNT(*) FROM SILVER.V_MEMBER_CURRENT WHERE COUNTRY_CODE = 'IND')
+--        cheap: V_MEMBER_CURRENT is pruned to one country by the clustering key
+```
+
+**Reject handling: who acts, when, and how.** At a 0.5% reject rate on a billion rows, `SILVER.REJECTS` grows by about 5 million rows a day, so nobody can review it row by row. The rule is: **people decide per rule and per cause; automation acts on every row.** Each REJECT rule in `CTL.DQ_RULE` has a **reject class**:
+
+| Class | Typical rules | Who fixes it | What happens automatically |
+|---|---|---|---|
+| `AUTO_RETRY` | DQ-9 (country not mappable yet) | Nobody, or a one-line config change | Every run re-checks open `AUTO_RETRY` rejects against the current config (aliases, `REF.ISO_COUNTRY`); the ones that now pass are replayed. After `REJECT_RETRY_DAYS` (default 14) they expire and are sent to the source |
+| `CONFIG_FIX` | DQ-12, DQ-13, DQ-32 (whole file), DQ-17 / DQ-33 if made REJECT, a DQ-29 breach caused by one rule | A data engineer or steward, once per cause | DQ-29 or `FAIL_FILE` stops the run first. After the fix (alias, format, reference data), `SP_REPROCESS_REJECTS(rule_id, from_date, to_date)` marks the affected rejects `RETRYING`; the next run replays them. A rejected file is reloaded with `SP_RUN_LOAD('RANGE', d, d, force_reload => TRUE)` |
+| `SOURCE_FIX` | DQ-1..4, DQ-14, DQ-20, DQ-21 (REJECT part), DQ-34 | The Source System | `T_FINALIZE` writes one feedback file per feed and date to Blob `outbound/rejects/<feed>/feed_date=YYYYMMDD/` (raw record, line number, rule id, description) and marks those rows `SENT_TO_SOURCE`. A corrected record for the same key in a later file closes the reject as `SUPERSEDED` |
+
+Lifecycle (`REPROCESS_STATUS`): `NEW` → `RETRYING` → `REPROCESSED`, or `NEW` → `SENT_TO_SOURCE` → `SUPERSEDED`, or → `EXPIRED` / `IGNORED`. Rules:
+
+- **Replay goes through the normal path.** The raw record (`RAW_RECORD` is the Bronze row as received) is written back into Bronze under the current run, with `FEED_DATE` = the run's date and `ORIGINAL_FEED_DATE` and `REPLAY_OF_REJECT_ID` kept. It passes the same DQ gate and SCD2 MERGE. Latest record wins still orders by `LAST_FLIGHT_DATE`, so a replayed old record can never overwrite a newer one, and its version starts on the day the pipeline learned it (A-27). A replay that fails again updates its original reject (`RETRY_COUNT + 1`) instead of adding a new one.
+- **Nobody edits data rows by hand.** `SP_IGNORE_REJECTS(rule_id | reject_ids, reason)` is the only way to close a reject without data; it records `CURRENT_USER()` and a mandatory reason.
+- **A person only steps in for exceptions:** a rule firing for the first time (`CTL.DQ_RULE.FIRST_FIRED_RUN_ID`), a threshold breach, a config change to approve, or a reject open longer than `REJECT_SLA_DAYS` (default 7). These appear in the run summary (§3.7); a hard-limit breach is an immediate alert.
+- **The steward works from aggregates**: `SILVER.V_REJECT_SUMMARY` groups open rejects by rule, class, country and feed date, with counts, oldest age and three sample keys. Nobody pages through raw rows.
+- **Self-healing cases are not rejects at all.** Rows of a disabled country are `HELD` and replayed on re-enable (FR-16); a redemption that arrives before its member is loaded with `IS_ORPHAN = TRUE` and resolves through the join view as soon as the member arrives (DQ-24 tracks how many stay orphaned).
+- **Retention.** Closed rejects, and any reject older than `REJECTS_KEEP_DAYS` (default 90), are unloaded by `T_FINALIZE` to Blob `archive/rejects/` as Parquet and deleted, so the table holds only the working set.
+
+```sql
+-- Steward's view: one row per rule × class × country × date, never raw rows
+CREATE OR REPLACE VIEW SILVER.V_REJECT_SUMMARY AS
+SELECT r.REASON_CODE, d.DESCRIPTION, r.REJECT_CLASS, r.FEED_TYPE, r.COUNTRY_CODE, r.FEED_DATE, r.REPROCESS_STATUS,
+       COUNT(*) AS REJECTS, MIN(r.REJECTED_AT) AS OLDEST, ARRAY_SLICE(ARRAY_AGG(r.RECORD_KEY), 0, 3) AS SAMPLE_KEYS
+FROM SILVER.REJECTS r JOIN CTL.DQ_RULE d ON d.RULE_ID = r.REASON_CODE
+GROUP BY ALL;
+
+-- Source feedback file (T_FINALIZE), one folder per feed and date
+COPY INTO @BRONZE.OUTBOUND/rejects/members/feed_date=20240115/
+FROM (SELECT SOURCE_FILE, SOURCE_LINE_NO, RAW_RECORD:RAW_LINE::STRING AS RAW_LINE, REASON_CODE, REASON_DETAIL
+      FROM SILVER.REJECTS
+      WHERE FEED_TYPE = 'MEMBER' AND FEED_DATE = '2024-01-15' AND REJECT_CLASS = 'SOURCE_FIX' AND REPROCESS_STATUS = 'NEW')
+FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = '|' COMPRESSION = GZIP) HEADER = TRUE OVERWRITE = TRUE;
+UPDATE SILVER.REJECTS SET REPROCESS_STATUS = 'SENT_TO_SOURCE', SENT_TO_SOURCE_AT = CURRENT_TIMESTAMP()
+WHERE FEED_TYPE = 'MEMBER' AND FEED_DATE = '2024-01-15' AND REJECT_CLASS = 'SOURCE_FIX' AND REPROCESS_STATUS = 'NEW';
+
+-- Archive and purge (T_FINALIZE)
+COPY INTO @BRONZE.ARCHIVE/rejects/ FROM (SELECT * FROM SILVER.REJECTS WHERE <closed or older than REJECTS_KEEP_DAYS>)
+  PARTITION BY ('feed_date=' || TO_CHAR(FEED_DATE, 'YYYYMMDD')) FILE_FORMAT = (TYPE = PARQUET);
+DELETE FROM SILVER.REJECTS WHERE <same condition>;
+```
+
+`BRONZE.OUTBOUND` and `BRONZE.ARCHIVE` are stages on the same storage integration, pointing at `outbound/` and `archive/` in the landing container; the integration's service principal gets write access to those two paths only. Locally, the same files are written under `data/outbound/` and `data/archive/`.
 
 ## 4. Inputs
 
@@ -704,19 +843,47 @@ CREATE TRANSIENT TABLE BRONZE.MEMBER_PROFILE_RAW (
   MEMBER_NAME STRING, MEMBER_ID STRING, ENROLLMENT_DATE STRING, LAST_FLIGHT_DATE STRING,
   TIER_CODE STRING, AGENT_NAME STRING, STATE STRING, COUNTRY STRING, POST_CODE STRING,
   DOB STRING, IS_ACTIVE STRING,
+  REPLAY_OF_REJECT_ID STRING, ORIGINAL_FEED_DATE DATE,   -- set only on a replayed reject (§3.10)
   LOADED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
 ) DATA_RETENTION_TIME_IN_DAYS = 1;   -- no clustering key: load order already groups by FEED_DATE (§3.6)
 
 CREATE TRANSIENT TABLE BRONZE.REDEMPTION_RAW (
   RUN_ID STRING, SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
-  PAYLOAD VARIANT, LOADED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+  PAYLOAD VARIANT, REPLAY_OF_REJECT_ID STRING, ORIGINAL_FEED_DATE DATE,
+  LOADED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
 ) DATA_RETENTION_TIME_IN_DAYS = 1;
 ```
 All-string Bronze is deliberate: a bad date must not fail the COPY of a billion-row file. Rows older than `RAW_KEEP_DAYS` are purged; the files in `processed/` are the archive.
 
-### 5.2 SILVER (cleansed, deduplicated, historised; permanent, 7-day Time Travel)
+### 5.2 SILVER (staged, cleansed, deduplicated, historised; permanent with 7-day Time Travel, staging transient)
 ```sql
--- The only stored member table: one row per member version (SCD2)
+-- Staging: the current run's member rows, typed and standardised, with Age and Stale_Member derived
+-- and the DQ flags set. Transient, no Time Travel, emptied and refilled by every run (INSERT OVERWRITE);
+-- read by the DQ gate and the SCD2 MERGE. Columns follow CTL.COLUMN_SPEC; the specification's sample
+-- staging names are noted on the right (Q-19).
+CREATE TRANSIENT TABLE SILVER.STG_MEMBER (
+  STAGED_BY_RUN_ID STRING NOT NULL,                   -- run that refilled the table
+  RUN_ID STRING,                                      -- run that loaded the Bronze row
+  SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE, REPLAY_OF_REJECT_ID STRING,
+  MEMBER_ID VARCHAR(18),                              -- Mem_Id
+  MEMBER_NAME VARCHAR(255),                           -- Name
+  ENROLLMENT_DATE DATE,                               -- Enroll_Dt
+  LAST_FLIGHT_DATE DATE,                              -- Flight_Dt
+  TIER_CODE VARCHAR(5),                               -- TIER
+  AGENT_NAME VARCHAR(255), STATE VARCHAR(5),
+  COUNTRY_RAW VARCHAR(50),                            -- as received
+  COUNTRY_CODE CHAR(3),                               -- County (ISO alpha-3 after alias mapping)
+  POST_CODE VARCHAR(10), DOB DATE,
+  IS_ACTIVE CHAR(1),                                  -- FLAG
+  AGE NUMBER(3),                                      -- derived, FR-4 (completed years at FEED_DATE)
+  DAYS_SINCE_LAST_FLIGHT NUMBER,
+  STALE_MEMBER CHAR(1),                               -- derived, FR-5 ('Y' when > 90 days since last flight)
+  RECORD_HASH STRING, IS_HELD BOOLEAN, RAW_ROW VARIANT,
+  DQ_REJECT_REASON STRING, DQ_WARNINGS ARRAY,
+  STAGED_AT TIMESTAMP_NTZ
+) DATA_RETENTION_TIME_IN_DAYS = 0;
+
+-- The only permanent member table: one row per member version (SCD2)
 CREATE TABLE SILVER.MEMBER_HISTORY (
   MEMBER_ID VARCHAR(18) NOT NULL, MEMBER_NAME VARCHAR(255) NOT NULL,
   ENROLLMENT_DATE DATE NOT NULL, LAST_FLIGHT_DATE DATE,
@@ -738,7 +905,7 @@ CREATE TABLE SILVER.MEMBER_HISTORY (
   UPDATED_AT TIMESTAMP_NTZ
 ) CLUSTER BY (COUNTRY_CODE, FEED_DATE);
 
--- Views (no storage): SILVER.V_MEMBER_CLEANSED, SILVER.V_REDEMPTION_FLAT (Bronze → typed, flagged)
+-- Views (no storage): SILVER.V_MEMBER_CLEANSED, SILVER.V_REDEMPTION_FLAT (Bronze → typed, flagged; the member view feeds STG_MEMBER)
 --                     SILVER.V_MEMBER_CURRENT (IS_CURRENT = TRUE)  — definitions in §3.9
 
 CREATE TABLE SILVER.REDEMPTION (TXN_ID VARCHAR(50) PRIMARY KEY, MEMBER_ID VARCHAR(18),
@@ -751,14 +918,20 @@ CREATE TABLE SILVER.REJECTS (
   SOURCE_FILE STRING, SOURCE_LINE_NO NUMBER, FEED_DATE DATE,
   COUNTRY_CODE CHAR(3),                     -- when it could be derived
   RECORD_KEY STRING,                        -- member_id or txn_id, if present
-  RAW_RECORD VARIANT,                       -- the line (as string) or the JSON object
+  RAW_RECORD VARIANT,                       -- the Bronze row as received (raw strings + RAW_LINE, or the JSON object): replayable
   REASON_CODE STRING,                       -- DQ rule id, see CTL.DQ_RULE
   REASON_DETAIL STRING, SEVERITY STRING,
-  REPROCESS_STATUS STRING DEFAULT 'NEW',    -- NEW / REPROCESSED / IGNORED
+  REJECT_CLASS STRING,                      -- AUTO_RETRY / CONFIG_FIX / SOURCE_FIX, from CTL.DQ_RULE (§3.10)
+  REPROCESS_STATUS STRING DEFAULT 'NEW',    -- NEW / RETRYING / SENT_TO_SOURCE / REPROCESSED / SUPERSEDED / EXPIRED / IGNORED
+  RETRY_COUNT NUMBER DEFAULT 0,
+  EXPIRES_ON DATE,                          -- AUTO_RETRY only: REJECTED_AT + REJECT_RETRY_DAYS
+  SENT_TO_SOURCE_AT TIMESTAMP_NTZ,
+  CLOSED_BY_RUN_ID STRING, CLOSED_BY STRING, CLOSED_REASON STRING, CLOSED_AT TIMESTAMP_NTZ,  -- IGNORED needs CLOSED_BY + reason
   REJECTED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
-) CLUSTER BY (COUNTRY_CODE, FEED_DATE);
+) CLUSTER BY (REASON_CODE, FEED_DATE);
+-- View SILVER.V_REJECT_SUMMARY (§3.10): open rejects by rule, class, country and date, with samples
 ```
-Rejects are permanent because Bronze rows are purged after `RAW_KEEP_DAYS`: the quarantine is the only place a rejected record survives until someone reprocesses or ignores it.
+Rejects are permanent tables because Bronze rows are purged after `RAW_KEEP_DAYS`: the quarantine is the only place a rejected record survives until it is replayed, superseded, expired or ignored. Closed rows and rows older than `REJECTS_KEEP_DAYS` are archived to Blob as Parquet and deleted (§3.10).
 
 ### 5.3 Control (CTL) and reference (REF)
 ```sql
@@ -772,7 +945,11 @@ CREATE TABLE CTL.FEED_WATERMARK (FEED_TYPE STRING PRIMARY KEY, LAST_FEED_DATE DA
 CREATE TABLE CTL.PIPELINE_CONFIG (KEY STRING PRIMARY KEY, VALUE VARIANT, DESCRIPTION STRING,
   UPDATED_BY STRING, UPDATED_AT TIMESTAMP_NTZ);
   -- RAW_KEEP_DAYS=7, SNAPSHOT_KEEP_DAYS=7, AUTO_ENABLE_NEW_COUNTRY=TRUE, WH_SIZE_<MODE>, WH_SIZE_BASE,
-  -- FILES_CUTOFF_TIME, RUN_SLA_TIME, EXPECTED_FILES_<FEED>, QUIET_MINUTES=15, VOLUME_DEVIATION_PCT=30, ALERT_REPEAT_HOURS=4
+  -- FILES_CUTOFF_TIME, RUN_SLA_TIME, EXPECTED_FILES_<FEED>, QUIET_MINUTES=15, VOLUME_DEVIATION_PCT=30, ALERT_REPEAT_HOURS=4,
+  -- REJECT_RETRY_DAYS=14, REJECT_SLA_DAYS=7, REJECTS_KEEP_DAYS=90, STATS_KEEP_DAYS=400, PROFILE_SAMPLE_ROWS=100000000,
+  -- DOB_FORMAT_FAIL_PCT=0.1, MEMBER_ID_LENGTH=6
+CREATE TABLE CTL.AS_OF (AS_OF_DATE DATE, UPDATED_BY_RUN_ID STRING, UPDATED_AT TIMESTAMP_NTZ);
+  -- one row: the date Age and Stale_Member are computed against; moves forward only (FR-21)
 
 -- Run audit
 CREATE TABLE CTL.PIPELINE_RUN (RUN_ID STRING PRIMARY KEY, REQUEST_ID STRING,
@@ -798,8 +975,19 @@ CREATE TABLE CTL.FILE_REGISTRY (FILE_ID STRING PRIMARY KEY, FEED_TYPE STRING, FI
   STATUS STRING,  -- ARRIVED / MARKER (_SUCCESS) / REGISTERED / VALIDATED / LOADED / DUPLICATE / SUPERSEDED / FAILED
   RUN_ID STRING, LAST_SEEN_RUN_ID STRING, REGISTERED_AT TIMESTAMP_NTZ, LOADED_AT TIMESTAMP_NTZ);
 
--- Data quality
-CREATE TABLE CTL.DQ_RULE (RULE_ID STRING PRIMARY KEY, DESCRIPTION STRING, SEVERITY STRING, IS_ACTIVE BOOLEAN);
+-- Data quality: seeded from config/dq_rules.yaml and config/member_layout.yaml (§7.2), never edited by hand
+CREATE TABLE CTL.COLUMN_SPEC (FEED_TYPE STRING, COLUMN_NAME STRING, HEADER_NAME STRING, SPEC_POSITION NUMBER,
+  DATA_TYPE STRING, MAX_LENGTH NUMBER, IS_MANDATORY BOOLEAN,
+  FORMAT STRING,                            -- 'YYYYMMDD', 'MMDDYYYY', ...
+  IS_SPEC_KEY BOOLEAN, IS_BUSINESS_KEY BOOLEAN);   -- spec key = Member Name (DQ-31); business key = Member ID (A-1)
+CREATE TABLE CTL.DQ_RULE (RULE_ID STRING PRIMARY KEY, DESCRIPTION STRING, FEED_TYPE STRING,
+  CHECK_LEVEL STRING,                       -- FILE / ROW / SET / CROSS / RUN (§3.10)
+  STAGE STRING,                             -- GATE / PUBLISH / REFRESH / FINALIZE
+  SEVERITY STRING,                          -- REJECT / WARN / FAIL_FILE / FAIL_RUN / SKIP
+  REJECT_CLASS STRING,                      -- AUTO_RETRY / CONFIG_FIX / SOURCE_FIX (REJECT rules)
+  PREDICATE_SQL STRING,                     -- the failing condition, as rendered into the SQL
+  FIRST_FIRED_RUN_ID STRING,                -- set the first time the rule fails: "new rule fired" in the summary
+  IS_ACTIVE BOOLEAN);
 CREATE TABLE CTL.DQ_RESULTS (RUN_ID STRING, RULE_ID STRING, FEED_TYPE STRING, COUNTRY_CODE CHAR(3),
   SEVERITY STRING, FAILED_ROWS NUMBER, CHECKED_ROWS NUMBER, RUN_AT TIMESTAMP_NTZ);
 CREATE TABLE CTL.DQ_THRESHOLD (FEED_TYPE STRING, COUNTRY_CODE CHAR(3), RULE_ID STRING,  -- NULL = all
@@ -807,6 +995,14 @@ CREATE TABLE CTL.DQ_THRESHOLD (FEED_TYPE STRING, COUNTRY_CODE CHAR(3), RULE_ID S
   MAX_REJECT_PCT NUMBER(5,2),               -- above → ACTION
   MIN_ROWS NUMBER, ACTION STRING);          -- FAIL_RUN / WARN
   -- seed: ('MEMBER', NULL, NULL, 0.5, 1.0, 1000, 'FAIL_RUN'), ('REDEMPTION', NULL, NULL, 0.5, 1.0, 1000, 'FAIL_RUN')
+CREATE TABLE CTL.TABLE_STATS (RUN_ID STRING, FEED_DATE DATE, AS_OF_DATE DATE,
+  TABLE_NAME STRING, COUNTRY_CODE CHAR(3),
+  ROWS_BEFORE NUMBER, ROWS_INSERTED NUMBER, ROWS_UPDATED NUMBER, ROWS_DELETED NUMBER, ROWS_AFTER NUMBER,
+  FLOW_BALANCED BOOLEAN,                    -- DQ-39
+  CURRENT_MEMBERS NUMBER, STALE_PCT NUMBER(5,2),
+  NULL_PCT OBJECT,                          -- per column, on the run's rows only
+  AVG_7D_ROWS_AFTER NUMBER, DEVIATION_PCT NUMBER(6,2),
+  CAPTURED_AT TIMESTAMP_NTZ);               -- aggregates only: a few hundred rows a day
 
 -- Countries (replaces REF.COUNTRY)
 CREATE TABLE CTL.COUNTRY_CONTROL (
@@ -831,6 +1027,7 @@ CREATE TABLE CTL.ALERT_LOG (ALERT_ID STRING, EVENT STRING, ALERT_KEY STRING, SEV
 -- Reference seed data
 CREATE TABLE REF.ISO_COUNTRY (ALPHA3 CHAR(3) PRIMARY KEY, ALPHA2 CHAR(2), SHORT_NAME STRING);  -- full ISO-3166 list
 CREATE TABLE REF.TIER (TIER_CODE STRING PRIMARY KEY, TIER_NAME STRING); -- GLD, SLV, PLT
+CREATE TABLE REF.STATE_PROVINCE (COUNTRY_CODE CHAR(3), STATE_CODE STRING, STATE_NAME STRING, ALIASES ARRAY);  -- ISO-3166-2 (+ ONT, NCR), DQ-33
 ```
 
 ### 5.4 GOLD (consumer-facing; permanent, 11-day Time Travel)
@@ -853,7 +1050,7 @@ CREATE TABLE IF NOT EXISTS GOLD.TABLE_INDIA LIKE GOLD.TABLE_TEMPLATE;
 --   GOLD.V_MEMBER_HISTORY            every version, with PREVIOUS_COUNTRY_CODE and IS_COUNTRY_MOVE
 --   GOLD.VW_MEMBER_REDEMPTIONS       redemptions + current member + COUNTRY_AT_TXN + IS_ORPHAN
 ```
-Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logic and checked by `DQ-6` (one current version per member in Silver, one row per member across Gold).
+Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logic and checked by `DQ-6` (one current version per member in Silver, one row per member across Gold), and every publish is checked by DQ-36 and DQ-39. `AGE` and `STALE_MEMBER` are as of `CTL.AS_OF` and kept current by the ageing refresh (FR-21).
 
 ## 6. Functional requirements
 
@@ -867,10 +1064,10 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - One Bronze row per member object (VARIANT). Malformed JSON lines go to `SILVER.REJECTS` with `DQ-20`; the rest of the file still loads.
 - **AC:** Given the sample JSON, Then Bronze has 1 row; Given an NDJSON file with 1 malformed line out of 3, Then 2 Bronze rows and 1 reject.
 
-### FR-3 Standardise and type (Silver cleansing view)
-- Done by the view `SILVER.V_MEMBER_CLEANSED` over Bronze (§3.9); nothing is stored until the Silver MERGE.
+### FR-3 Standardise and type into the staging table
+- Done by the view `SILVER.V_MEMBER_CLEANSED` over Bronze and written once per run to the staging table `SILVER.STG_MEMBER` (transient, emptied and refilled every run; §3.9, §5.2).
 - Trim whitespace; empty string and literal `NULL`/`null` → SQL NULL.
-- Dates: `YYYYMMDD` for Enrollment/Last Flight; DOB `MMDDYYYY`, left-padding to 8 digits if 7 (`3051985` → `03051985`). Use `TRY_TO_DATE`; an unparsable date becomes NULL + a DQ outcome (see §7).
+- Dates: `YYYYMMDD` for Enrollment/Last Flight; DOB `MMDDYYYY`, left-padding to 8 digits if 7 (`3051985` → `03051985`, recorded as a DQ-10 `REPAIRED` warning). Each column's format comes from `CTL.COLUMN_SPEC`, not from code. Use `TRY_TO_DATE`; an unparsable date becomes NULL + a DQ outcome (see §7).
 - Country: map `COUNTRY_RAW` (upper-cased) through `CTL.COUNTRY_CONTROL.ALIASES` → `COUNTRY_CODE` (`AU`→`AUS`, `PHIL`→`PHL`, `IND`→`IND`).
 - Member ID: keep as string, trimmed. Do **not** cast to number.
 - **AC:** `|D|Mateo|...|PHIL|...` → `COUNTRY_CODE='PHL'`; `|D|Jacob|...|AU|...` → `'AUS'`; DOB `03051985` → `1985-03-05`.
@@ -884,6 +1081,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - `DAYS_SINCE_LAST_FLIGHT = FEED_DATE - LAST_FLIGHT_DATE`. `STALE_MEMBER = 'Y'` if `> 90`, `'N'` if `<= 90`.
 - Last Flight Date NULL → `STALE_MEMBER = 'Y'` (never flown counts as inactive; A-8) and a DQ warning.
 - **AC:** 90 days → `N`; 91 days → `Y`; sample row with flight 2012-10-13 → `Y`.
+- **AC (staging, FR-4 and FR-5):** Given the 5-row sample, When staged, Then `SILVER.STG_MEMBER` has 5 rows, each with `AGE` and `STALE_MEMBER` filled as of the feed date. Both values are carried into `SILVER.MEMBER_HISTORY` and kept current in `V_MEMBER_CURRENT` and Gold by FR-21.
 
 ### FR-6 Latest record wins → SILVER.MEMBER_HISTORY (SCD2)
 - Candidate set = valid, not-held cleansed rows of the run's dates ∪ the member's current Silver version.
@@ -911,8 +1109,8 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - **AC:** Redemption for 223457 dated before the move shows current country `IND` and `COUNTRY_AT_TXN = 'USA'`; a redemption for unknown member 999999 shows `IS_ORPHAN = TRUE`.
 
 ### FR-10 Run summary
-- At the end of each run print and persist: rows received / loaded / rejected / held per feed, rejects by rule, new versions, members moved, rows per country table.
-- **AC:** received = loaded + rejected + held for every file (BO-3).
+- At the end of each run print and persist: rows received / loaded / rejected / held per feed, rejects by rule and class, new versions, members moved, rows per country table after the run and against the 7-day trend (`CTL.TABLE_STATS`), reject backlog.
+- **AC:** received = loaded + rejected + held for every file (BO-3), and every table's flow balances (DQ-39).
 
 ### FR-11 CLI for local runs
 - `skypoints run --members <file> --redemptions <file> --feed-date YYYYMMDD [--db path.duckdb]`
@@ -933,7 +1131,7 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - **AC:** Dropping the same file twice (also under a new name) loads it once and logs `DUPLICATE`. A header count of 5 with 4 `D` lines fails DQ-12.
 
 ### FR-15 Rejects and thresholds
-- Every rejected row lands in `SILVER.REJECTS` with `REASON_CODE` = DQ rule id and its raw content; the run continues. `CTL.DQ_THRESHOLD` sets a soft (warn) and a hard (fail) reject % per feed, optionally per country or rule.
+- Every rejected row lands in `SILVER.REJECTS` with `REASON_CODE` = DQ rule id, its reject class and the Bronze row as received; the run continues. What happens next is FR-23. `CTL.DQ_THRESHOLD` sets a soft (warn) and a hard (fail) reject % per feed, optionally per country or rule.
 - **AC:** 1 bad row in 1,000 with a 1% hard limit → run succeeds, 1 reject. 20 bad rows in 1,000 → DQ-29, the gate fails, nothing is written to Silver or Gold.
 
 ### FR-16 Country control, auto-onboarding and on/off (§3.4)
@@ -954,49 +1152,122 @@ Snowflake does not enforce PK/UNIQUE; uniqueness is guaranteed by the MERGE logi
 - **AC (Snowflake, documented; locally `skypoints watch`):** members marker present, redemptions marker missing → no run; second marker lands → exactly one `INCREMENTAL` request for that date and one run. A duplicate event for the same file adds no request. With the event subscription disabled, the cut-off run still loads the complete day. Files moved to `processed/` start nothing.
 
 ### FR-20 Medallion layers and history (§3.9, ADR-013)
-- Three layers: `BRONZE` (transient, as received), `SILVER` (permanent: `MEMBER_HISTORY`, `REDEMPTION`, `REJECTS`, plus views), `GOLD` (permanent: country tables and views). No persisted staging and no separate member master.
+- Three layers: `BRONZE` (transient, as received), `SILVER` (transient `STG_MEMBER` staging, refilled every run; permanent `MEMBER_HISTORY`, `REDEMPTION`, `REJECTS`, plus views), `GOLD` (permanent: country tables and views). No separate member master.
 - Every past version of a member stays queryable in `SILVER.MEMBER_HISTORY` / `GOLD.V_MEMBER_HISTORY`; Gold can be rebuilt from `SILVER.V_MEMBER_CURRENT`.
+- `SILVER.STG_MEMBER` only ever holds the current run's rows.
 - **AC:** After 3 daily runs, `GOLD.V_INDIA` and `GOLD.TABLE_INDIA` return the same rows. Truncating every Gold table and running the Gold publish for all members restores them exactly. `V_MEMBER_HISTORY` shows 223457 in USA then IND with `IS_COUNTRY_MOVE = TRUE` on the second version.
+
+### FR-21 Derived columns stay current (§3.9 step 7)
+- `AGE` and `STALE_MEMBER` in `SILVER.V_MEMBER_CURRENT` and in the Gold tables are as of `CTL.AS_OF` = the latest member feed date published (moves forward only). `SILVER.MEMBER_HISTORY` keeps them as of each version's `FEED_DATE`. `RECORD_HASH` excludes both, so a value changing with the calendar never creates a version.
+- `T_REFRESH_DERIVED` rewrites only Gold rows whose value differs from the value as of `CTL.AS_OF`; DQ-38 asserts none is left.
+- **AC:** A member who last flew on 2024-01-01 is loaded on 2024-03-01 (`N`) and sends no new record. The run for 2024-03-31 (90 days) leaves `N`; the run for 2024-04-01 (91 days) shows `Y` in `TABLE_x` and `V_x`, and `MEMBER_HISTORY` still has one version. DOB 1985-04-01: `AGE` 38 after the 2024-03-31 run, 39 after the 2024-04-01 run. `STEP_LOG.ROWS_UPDATED` of the refresh equals the number of members that flipped. A `RANGE` re-run of an older date does not move `CTL.AS_OF` backwards.
+
+### FR-22 Table statistics and flow balance (§3.10)
+- Every run writes one `CTL.TABLE_STATS` row per Silver and Gold table (per country for Gold): rows before, inserted, updated, deleted, after, flow balanced, current members, stale %, null % per column (run's rows only), 7-day average and deviation. Counts come from DML results and table metadata, never from a full scan.
+- DQ-36 and DQ-39 run inside the Gold publish transaction; a failure rolls the publish back and fails the run.
+- **AC:** After the sample run every country table has a `TABLE_STATS` row with `ROWS_BEFORE = 0` and `ROWS_INSERTED = ROWS_AFTER`; after the day-2 move, `TABLE_USA` shows `ROWS_DELETED = 1` and `TABLE_INDIA` `ROWS_INSERTED = 1`, both balanced. A test hook that inserts one member twice into a Gold table fails DQ-39, and the table is unchanged afterwards. `NULL_PCT:AGENT_NAME` is reported for the staging-style sample with 4 blank agents of 5.
+
+### FR-23 Reject lifecycle and reprocessing (§3.10)
+- Each REJECT rule has a class (`AUTO_RETRY`, `CONFIG_FIX`, `SOURCE_FIX`) in `CTL.DQ_RULE`. Status lifecycle `NEW` → `RETRYING` → `REPROCESSED`, `NEW` → `SENT_TO_SOURCE` → `SUPERSEDED`, or `EXPIRED` / `IGNORED`.
+- Procedures: `SP_REPROCESS_REJECTS(rule_id, from_date, to_date, dry_run)`, `SP_IGNORE_REJECTS(rule_id | reject_ids, reason)` (reason mandatory, user recorded), feedback file and archive in `T_FINALIZE`. Replays are written back into Bronze under the current run and go through the normal DQ gate and SCD2 MERGE.
+- **AC:** A row with country `PHIL` and no alias → DQ-9 reject, `AUTO_RETRY`; after `PHIL` is added to `PHL`'s aliases, the next run publishes it with no manual step and the reject is `REPROCESSED`. A row with no Member Name → `SOURCE_FIX`, written to `outbound/rejects/members/feed_date=…/`, status `SENT_TO_SOURCE`; a valid record for the same member in a later file closes it as `SUPERSEDED`. An `AUTO_RETRY` reject still failing after `REJECT_RETRY_DAYS` → `EXPIRED` and sent to the source. Replaying a record older than the member's current version adds no version. Replaying the same reject twice changes nothing. `SP_IGNORE_REJECTS` without a reason fails. Closed rejects older than `REJECTS_KEEP_DAYS` are in `archive/rejects/` and no longer in the table.
 
 ## 7. Data validations
 
-Severity: **REJECT** = row excluded from Silver and Gold and written to `SILVER.REJECTS` with the rule id as reason code; **WARN** = row loaded, issue recorded in `DQ_WARNINGS` and `CTL.DQ_RESULTS`; **FAIL_FILE** = whole file rejected, run stops.
+Severity: **REJECT** = row excluded from Silver and Gold and written to `SILVER.REJECTS` with the rule id as reason code and the rule's reject class; **WARN** = row loaded, issue recorded in `DQ_WARNINGS` and `CTL.DQ_RESULTS`; **FAIL_FILE** = whole file rejected, run stops; **FAIL_RUN** = nothing (more) is published and the run fails; **SKIP** = the file is not loaded again. Level and class are explained in §3.10. Class: **A** = `AUTO_RETRY`, **C** = `CONFIG_FIX`, **S** = `SOURCE_FIX`.
 
-| ID | Check | Severity | Triggered by sample? |
+| ID | Check | Level | Severity | Class | Triggered by sample? |
+|---|---|---|---|---|---|
+| DQ-1 | Member Name not null/blank | Row | REJECT | S | |
+| DQ-2 | Member ID not null/blank | Row | REJECT | S | |
+| DQ-3 | Enrollment Date not null and valid `YYYYMMDD` | Row | REJECT | S | AUS `2021-13-13` |
+| DQ-4 | Every column within its specified length and type, generated from `CTL.COLUMN_SPEC` for **all 11 columns** (Name 255, ID 18, dates 8, Tier 5, Agent 255, State 5, Country 5, Post Code 10 (A-5), Is_Active 1). Mandatory columns → REJECT; optional columns → WARN and the value is set to NULL in Silver (kept in Bronze and in the reject file) | Row | REJECT / WARN | S | |
+| DQ-5 | Member ID is digits only and length within expected range (configurable, default 6) | Row | WARN | | `22345`, `2256` |
+| DQ-6 | Key uniqueness and history integrity: exactly one current version per `MEMBER_ID` in `SILVER.MEMBER_HISTORY`; each member's versions do not overlap and leave **no gaps** (each `VALID_TO` = the next version's `VALID_FROM`, `VALID_FROM < VALID_TO`); one row per member across Gold tables (asserted before and after the Gold publish) | Set | FAIL_RUN (Gold not published) | | |
+| DQ-7 | Duplicate `MEMBER_ID` within the same file (resolved by latest-wins, but counted) | Set | WARN | | |
+| DQ-8 | Same `MEMBER_ID` with different `MEMBER_NAME` across records | Set | WARN | | |
+| DQ-9 | Country maps to a configured country via `CTL.COUNTRY_CONTROL` aliases, or is a valid ISO code (then auto-onboarded, DQ-27) | Row | REJECT | A | `PHIL`, `AU` map via alias; non-ISO codes rejected |
+| DQ-10 | Optional dates (Last Flight, DOB) parse if present; a 7-digit DOB is padded and flagged `REPAIRED` | Row | WARN (set NULL) | | AUS DOB `NULL`; staging DOB `3051985` |
+| DQ-11 | Record type ∈ {H, D, T} | File | REJECT line | S | |
+| DQ-12 | Exactly one header, first line; record count in the `H` header / trailer / manifest (if present, Q-21) = `D` lines received, stored in `CTL.FILE_REGISTRY.EXPECTED_ROWS` | File | FAIL_FILE | C | |
+| DQ-13 | Header contains all mandatory columns, by the names in `CTL.COLUMN_SPEC`; an optional spec column missing from the header (Post Code) is a warning; an unknown column name is kept in Bronze and reported | File | FAIL_FILE / WARN | C | Post Code absent from the header |
+| DQ-14 | Field count of each D row = header field count | Row | REJECT | S | |
+| DQ-15 | Date logic: DOB < Enrollment ≤ Last Flight ≤ Feed date; no future dates | Row | WARN | | |
+| DQ-16 | Age plausible (0–120); member age ≥ minimum enrollment age (configurable) | Row | WARN | | |
+| DQ-17 | Tier Code ∈ REF.TIER | Row | WARN | | |
+| DQ-18 | Is_Active ∈ {A, I} (configurable) | Row | WARN | | |
+| DQ-19 | Post Code: string, pattern per country if configured (not INT) | Row | WARN | | |
+| DQ-20 | JSON line parses; `member_id`, `txn_id` present | Row | REJECT | S | |
+| DQ-21 | `miles_redeemed` integer > 0; `status` ∈ {PENDING, COMPLETED, CANCELLED, FAILED} | Row | REJECT / WARN | S | |
+| DQ-22 | `txn_id` unique within a feed | Set | WARN (latest wins) | | |
+| DQ-23 | `txn_date` ≤ `feed_date` | Row | WARN | | |
+| DQ-24 | Redemption `member_id` exists in `SILVER.V_MEMBER_CURRENT` (orphan check; resolves itself when the member arrives) | Cross | WARN | | |
+| DQ-25 | Reconciliation: received = loaded + rejected + held per file | Run | FAIL_RUN | | |
+| DQ-26 | Optional non-mandatory columns preserved: cleansed null-rate per column vs Bronze, and vs the 7-day `CTL.TABLE_STATS.NULL_PCT` (catches the Agent_Name loss seen in the staging sample) | Run | WARN | | Agent_Name blank in 4/5 staging rows |
+| DQ-27 | New valid ISO country auto-onboarded (table created) | Run | WARN (in summary) | | |
+| DQ-28 | File already loaded (same checksum) or re-sent with a new checksum | File | SKIP + WARN / alert | | |
+| DQ-29 | Reject rate above the soft / hard limit in `CTL.DQ_THRESHOLD` | Run | WARN / FAIL_RUN | | |
+| DQ-30 | Volume per feed or country deviates more than `VOLUME_DEVIATION_PCT` from the 7-day average (rows received and Gold rows after the run) | Run | WARN (in summary) | | |
+| DQ-31 | Possible duplicate enrolment: the same normalised Member Name + DOB under more than one Member ID. The specification marks Member Name as the key column; this checks that key without routing on it (A-1) | Set | WARN | | |
+| DQ-32 | DOB format profile per file: if more than `DOB_FORMAT_FAIL_PCT` of DOBs have a first pair above 12 (impossible as a month), the file is not `MMDDYYYY` and every age would be wrong; below the limit the rows get DQ-10 | File | FAIL_FILE | C | Guards A-3 (`03051985` is ambiguous) |
+| DQ-33 | State is valid for the country (`REF.STATE_PROVINCE`, with aliases such as `ONT` → `ON`) | Row | WARN | | `ONT`, `NCR`, `VIC` checked against CAN, PHL, AUS |
+| DQ-34 | JSON payload `feed_date` = the `feed_date` of the folder and file name | Row | REJECT | S | |
+| DQ-35 | Redemption status does not regress: `COMPLETED`, `CANCELLED`, `FAILED` are final; a later `PENDING` for the same `txn_id` is recorded and not applied | Cross | WARN (update skipped) | | |
+| DQ-36 | Per enabled country, the Gold table holds exactly the `V_MEMBER_CURRENT` rows of that country (count, and no member in the wrong table) | Cross | FAIL_RUN (publish rolled back) | | |
+| DQ-37 | Redemption `txn_date` ≥ the member's `ENROLLMENT_DATE` | Cross | WARN | | |
+| DQ-38 | Derived freshness: no Gold row whose `AGE` / `STALE_MEMBER` differs from the value as of `CTL.AS_OF`, and every Gold table's `TABLE_STATS.AS_OF_DATE` = the run's as-of date | Set | FAIL_RUN | | |
+| DQ-39 | Flow balance per table: rows before + inserted − deleted = rows after (`SILVER.MEMBER_HISTORY`, `SILVER.REDEMPTION`, every Gold table) | Run | FAIL_RUN (publish rolled back) | | |
+
+### 7.1 Issues visible in the sample data → rule → test
+
+Each issue that the interface specification's sample shows has a rule and a test that proves the rule catches it.
+
+| # | Issue in the sample | Handled by | Test |
 |---|---|---|---|
-| DQ-1 | Member Name not null/blank | REJECT | |
-| DQ-2 | Member ID not null/blank | REJECT | |
-| DQ-3 | Enrollment Date not null and valid `YYYYMMDD` | REJECT | AUS `2021-13-13` |
-| DQ-4 | Field length ≤ spec (Name 255, ID 18, Tier 5, State 5, Country 5) | REJECT | |
-| DQ-5 | Member ID is digits only and length within expected range (configurable, default 6) | WARN | `22345`, `2256` |
-| DQ-6 | Key uniqueness: exactly one current version per `MEMBER_ID` in `SILVER.MEMBER_HISTORY`, no overlapping `VALID_FROM`/`VALID_TO`, one row per member across Gold tables (asserted before and after the Gold publish) | FAIL run (Gold not published) | |
-| DQ-7 | Duplicate `MEMBER_ID` within the same file (resolved by latest-wins, but counted) | WARN | |
-| DQ-8 | Same `MEMBER_ID` with different `MEMBER_NAME` across records | WARN | |
-| DQ-9 | Country maps to a configured country via `CTL.COUNTRY_CONTROL` aliases, or is a valid ISO code (then auto-onboarded, DQ-27) | REJECT→quarantine | `PHIL`, `AU` map via alias; non-ISO codes rejected |
-| DQ-10 | Optional dates (Last Flight, DOB) parse if present | WARN (set NULL) | AUS DOB `NULL` |
-| DQ-11 | Record type ∈ {H, D, T} | REJECT line | |
-| DQ-12 | Exactly one header, first line; record count in the `H` header / trailer / manifest (if present, Q-21) = `D` lines received, stored in `CTL.FILE_REGISTRY.EXPECTED_ROWS` | FAIL_FILE | |
-| DQ-13 | Header contains all mandatory columns | FAIL_FILE | |
-| DQ-14 | Field count of each D row = header field count | REJECT | |
-| DQ-15 | Date logic: DOB < Enrollment ≤ Last Flight ≤ Feed date; no future dates | WARN | |
-| DQ-16 | Age plausible (0–120); member age ≥ minimum enrollment age (configurable) | WARN | |
-| DQ-17 | Tier Code ∈ REF.TIER | WARN | |
-| DQ-18 | Is_Active ∈ {A, I} (configurable) | WARN | |
-| DQ-19 | Post Code: string, pattern per country if configured (not INT) | WARN | |
-| DQ-20 | JSON line parses; `member_id`, `txn_id` present | REJECT | |
-| DQ-21 | `miles_redeemed` integer > 0; `status` ∈ {PENDING, COMPLETED, CANCELLED, FAILED} | REJECT / WARN | |
-| DQ-22 | `txn_id` unique within a feed | WARN (latest wins) | |
-| DQ-23 | `txn_date` ≤ `feed_date` | WARN | |
-| DQ-24 | Redemption `member_id` exists in `SILVER.V_MEMBER_CURRENT` (orphan check) | WARN | |
-| DQ-25 | Reconciliation: received = loaded + rejected + held per file | FAIL run | |
-| DQ-26 | Optional non-mandatory columns preserved: cleansed null-rate per column vs Bronze (catches the Agent_Name loss seen in the staging sample) | WARN | Agent_Name blank in 4/5 staging rows |
+| 1 | Key column is **Member Name**; Member ID is marked "not key" | A-1: Member ID is the business key (DQ-6, DQ-7, DQ-8); the spec's key is still checked by DQ-31 | `test_dq31_same_name_and_dob_under_two_ids_warns` |
+| 2 | Header has 10 fields; the column table has 11 (Post Code) | Header-driven parsing by `CTL.COLUMN_SPEC` names; DQ-13 warns on the missing optional column | `test_dq13_header_without_post_code_parses_and_warns` |
+| 3 | Member IDs `22345`, `2256` shorter than the others | DQ-5 | golden test: two DQ-5 warnings |
+| 4 | Country `PHIL` (non-ISO) and `AU` (ISO-2) next to `USA`, `IND`, `CAN` | DQ-9 aliases → `PHL`, `AUS`; an unknown code is an `AUTO_RETRY` reject until an alias exists | `test_dq9_phil_maps_to_phl`, `test_fr23_auto_retry_after_alias_added` |
+| 5 | DOB `03051985` (`MMDDYYYY`?) while other dates are `YYYYMMDD` | Per-column `FORMAT` in `CTL.COLUMN_SPEC` (A-3); DQ-32 fails a file that is clearly `DDMMYYYY` | `test_dq32_ddmm_file_fails`, `test_fr4_age_from_mmdd_dob` |
+| 6 | Staging DOB `3051985`: leading zero lost (stored as a number) | Bronze keeps every value as a string; FR-3 pads, DQ-10 flags `REPAIRED` | `test_fr3_seven_digit_dob_padded_and_flagged` |
+| 7 | Staging Agent_Name blank in 4 of 5 rows | DQ-26 null-rate Bronze vs Silver and vs the 7-day trend | `test_dq26_agent_name_loss_detected` |
+| 8 | Staging renames: `County`, `FLAG`, `Enroll_Dt`, `TIER` | Staging columns follow `CTL.COLUMN_SPEC` names; the sample's `Mem_Id`, `County`, `FLAG` ... are mapped in the `SILVER.STG_MEMBER` DDL comments; DQ-13 reports unknown header names | `test_dq13_unknown_header_name_reported` |
+| 9 | Post Code typed INT length 5 | Stored as string (A-5), DQ-19 pattern per country | `test_dq19_canadian_post_code_kept` |
+| 10 | Agent Name `CHAR(255)`, Tier Code `CHAR(5)` holding 3 characters | Trim in the cleansing view; `VARCHAR` in the DDL; DQ-4 lengths from the spec | `test_fr3_trims_padded_char_values`, `test_dq4_lengths_from_column_spec` |
+| 11 | State codes `ONT`, `NCR`, `VIC` (not all ISO-3166-2) | DQ-33 with aliases | `test_dq33_state_not_in_country_warns` |
+| 12 | Every last flight in 2012 → every member stale | FR-5 as of the feed date; `STALE_PCT` per country in `CTL.TABLE_STATS` | golden test: all `STALE_MEMBER = 'Y'`, `STALE_PCT = 100` |
+| 13 | Identical Enrollment, Flight, DOB and Agent on every row | Still checked by DQ-15; the profile in `CTL.TABLE_STATS` makes defaulted data visible | `test_fr22_profile_written` |
+| 14 | Excel: DOB text `NULL`, Enrollment `2021-13-13`, dates as integers, same name with two IDs | FR-3 NULL handling, DQ-3, Excel adapter, DQ-31 (when DOBs match) | Excel fixture tests (§10) |
+| 15 | JSON: `member_id` as a string, `feed_date` inside the payload, `PENDING` status, partner `SkyPoints` | DQ-20, DQ-34, DQ-35, G-21 | `test_dq34_payload_feed_date_mismatch_rejected`, `test_dq35_completed_not_reverted_to_pending` |
 
-| DQ-27 | New valid ISO country auto-onboarded (table created) | WARN (in summary) | |
-| DQ-28 | File already loaded (same checksum) or re-sent with a new checksum | SKIP + WARN / alert | |
-| DQ-29 | Reject rate above the soft / hard limit in `CTL.DQ_THRESHOLD` | WARN / FAIL run | |
-| DQ-30 | Volume per feed or country deviates more than `VOLUME_DEVIATION_PCT` from the 7-day average | WARN (in summary) | |
+### 7.2 Rule catalogue: one definition, two engines
 
-Rules live in code as small, individually tested functions or SQL snippets registered in one place (`dq/rules.py`), each with `rule_id`, `severity`, `description`, and are mirrored in `CTL.DQ_RULE` so a reason code in `SILVER.REJECTS` always has a description.
+Rules are defined **once** in `config/dq_rules.yaml`: id, description, feed, level, stage, severity, reject class, and the failing condition as a **SQL predicate** over the cleansing view's columns. The column checks (DQ-1 to DQ-4) are generated from `config/member_layout.yaml`, which is the specification's column table (position, name, length, type, mandatory, format, key). `skypoints dq render` turns the catalogue into:
+
+- the `DQ_REJECT_REASON` and `DQ_WARNINGS` expressions of the DuckDB and Snowflake cleansing views;
+- the set and cross-layer assertions in `55_invariants.sql`, which run in the pipeline **and** in pytest (§10);
+- the seed rows of `CTL.DQ_RULE` and `CTL.COLUMN_SPEC`.
+
+Python never evaluates a rule row by row (NFR-1): it renders SQL, runs it, and records results. A new rule is one YAML entry plus one fixture row; no pipeline code changes.
+
+```yaml
+# config/dq_rules.yaml (excerpt)
+- id: DQ-9
+  description: Country maps to a configured country or a valid ISO code
+  feed: MEMBER
+  level: ROW
+  stage: GATE
+  severity: REJECT
+  reject_class: AUTO_RETRY
+  fails_when: "COUNTRY_RAW IS NULL OR (COUNTRY_CODE IS NULL AND NOT IS_VALID_ISO)"
+- id: DQ-33
+  description: State is valid for the country
+  feed: MEMBER
+  level: ROW
+  stage: GATE
+  severity: WARN
+  fails_when: "STATE IS NOT NULL AND NOT EXISTS_IN('REF.STATE_PROVINCE', COUNTRY_CODE, STATE)"
+```
 
 ## 8. Non-functional requirements
 
@@ -1005,7 +1276,7 @@ Rules live in code as small, individually tested functions or SQL snippets regis
 | NFR-1 Scale | Billions of rows/day | Daily batch `COPY INTO` (only the run's `feed_date` folders, `ON_ERROR = CONTINUE` into Bronze strings) from many compressed files (100–250 MB each) in parallel; set-based SQL only, no row-by-row Python in prod; partition-aware steps and `CLUSTER BY (COUNTRY_CODE, FEED_DATE)` on large tables; warehouse sized per mode (§3.6) |
 | NFR-2 Incremental | Cost ∝ daily volume | Only the day's Bronze rows are read; the SCD2 MERGE adds versions only for changed members (`RECORD_HASH`) and Gold touches only those; no full rebuilds |
 | NFR-3 Idempotent | Safe re-runs | File checksum in `CTL.FILE_REGISTRY`; SCD2 MERGE adds a version only for a newer, different record; Gold MERGE; per-run `RUN_ID`; deterministic `as_of` = feed date |
-| NFR-4 Observability | Explain every number | `CTL.PIPELINE_RUN`, `STEP_LOG`, `FILE_REGISTRY`, `DQ_RESULTS`, run summary email, structured logs (JSON) |
+| NFR-4 Observability | Explain every number | `CTL.PIPELINE_RUN`, `STEP_LOG`, `FILE_REGISTRY`, `DQ_RESULTS`, `TABLE_STATS` (rows per table and flow balance, DQ-39), run summary email, structured logs (JSON) |
 | NFR-5 Security | PII protected | Role-based access per country schema; masking policy on DOB/name for non-privileged roles (documented) |
 | NFR-6 Quality | Production-grade code | Python 3.11+, type hints, `ruff` lint+format, `pytest` with ≥ 90% line coverage on `src/`, small pure functions, no hardcoded country names |
 | NFR-7 Config | No code change for a new country | Valid ISO countries are onboarded automatically; aliases and the on/off switch live in `CTL.COUNTRY_CONTROL` (`config/countries.yaml` locally) |
@@ -1020,36 +1291,43 @@ Rules live in code as small, individually tested functions or SQL snippets regis
 skypoints-pipeline/
 ├── README.md  pyproject.toml  Makefile
 ├── docs/  BRD.md  PRD.md  QUESTIONS.md  DECISIONS.md  ARCHITECTURE.md  diagrams/
-├── config/ countries.yaml  tiers.yaml  pipeline.yaml
+├── config/ countries.yaml  tiers.yaml  pipeline.yaml  member_layout.yaml (spec column table)  dq_rules.yaml (rule catalogue)
 ├── sql/
 │   ├── snowflake/  00_schemas.sql 01_bronze.sql 02_silver.sql 03_ctl.sql 05_gold.sql 08_landing_events.sql
-│   │               10_load_bronze.sql 20_silver_views.sql 30_dq.sql 40_merge_silver.sql 50_publish_gold.sql
-│   │               60_redemptions.sql 70_gold_views.sql 90_tasks.sql 91_run_load.sql 92_notifications.sql 95_retention.sql
+│   │               10_load_bronze.sql 20_silver_views.sql 25_stage_members.sql 30_dq.sql (rendered) 40_merge_silver.sql 50_publish_gold.sql
+│   │               55_invariants.sql (rendered) 56_table_stats.sql 57_refresh_derived.sql 60_redemptions.sql 70_gold_views.sql
+│   │               90_tasks.sql 91_run_load.sql 92_notifications.sql 95_retention.sql 96_rejects.sql
 │   └── duckdb/     (same names, DuckDB dialect, executed by tests and local runs)
 ├── src/skypoints/
 │   ├── cli.py  config.py  pipeline.py (orchestrates steps)
 │   ├── ingest/ flat_file.py  json_feed.py  excel_adapter.py
 │   ├── transform/ standardise.py  derive.py  scd2.py  publish_gold.py
-│   ├── dq/ rules.py  runner.py
+│   ├── dq/ catalogue.py (loads YAML, renders SQL)  runner.py (runs rendered SQL, writes DQ_RESULTS)  rejects.py
 │   ├── control/ runs.py  file_registry.py  countries.py  summary.py   (CTL tables, load modes, run summary)
 │   └── db.py (thin engine wrapper: DuckDB now, Snowflake connector pluggable)
 ├── tests/
-│   ├── unit/ (pure functions: date parsing, age, stale, country mapping, each DQ rule)
+│   ├── unit/ (pure functions: date parsing, age, stale, country mapping, catalogue rendering)
+│   ├── dq/ (rule matrix: one bad fixture row per rule; invariants)
 │   ├── integration/ (end-to-end on DuckDB with fixtures)
-│   └── fixtures/ members_sample.txt  redemptions_sample.json  day2_moves.txt  bad_rows.txt ...
+│   └── fixtures/ members_sample.txt  redemptions_sample.json  day2_moves.txt  bad_members.txt  bad_redemptions.ndjson
+│                 expected_dq.yaml (rule → fixture line → expected outcome) ...
 ├── data/sample/ (sample inputs incl. converted Excel samples)
 └── scripts/ generate_data.py  convert_excel.py
 ```
 
 ## 10. Test plan (TDD)
 
-- **Unit** (fast, no DB): date parsing incl. 7-digit DOB, age on/around birthday, stale at 90/91 days and NULL, country alias mapping, ID checks, each DQ rule true/false case.
+- **Unit** (fast, no DB): date parsing incl. 7-digit DOB, age on/around birthday, stale at 90/91 days and NULL, country alias mapping, ID checks, catalogue rendering (each YAML rule renders to valid DuckDB and Snowflake SQL).
+- **DQ rule matrix** (DuckDB): `bad_members.txt` and `bad_redemptions.ndjson` hold **one bad row per rule**, listed in `expected_dq.yaml`. One parametrised test per rule asserts that the rule fires **exactly once, on its own row**, with the right severity and reject class, and that it **never fires on the clean golden file** (no false positives). A rule without a fixture row fails the suite, so the catalogue and the tests cannot drift apart. File-level rules (DQ-12, DQ-13, DQ-32) have one fixture file each.
+- **Invariants, written once** (`55_invariants.sql`): DQ-6, DQ-36, DQ-38, DQ-39 and "one country table per member" are SQL queries that must return 0 rows. pytest runs them after every integration scenario, and the pipeline runs the same files after every publish, so a test and a production check can never disagree.
 - **Integration** (DuckDB in-memory): sample file → expected rows per country table; two-day move scenario (two Silver versions, one Gold row, mover changes table); re-run idempotency (no extra versions); JSON flatten + status update; orphan redemptions; reconciliation.
 - **Golden test**: the exact sample in the interface specification → expected `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES`, `TABLE_CANADA`, `TABLE_AUSTRALIA` contents and DQ warnings (IDs `22345`, `2256`).
 - **Excel fixtures**: AUS/IND/USA via adapter → `Mike` ends in AUS only (latest flight 2022-08-01); Jonnathan rejected (DQ-3); AUS Mike DOB NULL → AGE NULL.
 - **Property-style**: random valid rows never land in more than one country table; a `RANGE` over any window gives the same current rows and the same history as processing the days one by one; at most one current version per member and no overlapping validity ranges.
 - **SCD2 and Gold** (DuckDB): unchanged record adds no version; older record adds no version; three changes in one range give three chained versions; Gold equals `V_MEMBER_CURRENT` per country; Gold rebuilt from Silver equals Gold loaded incrementally; `COUNTRY_AT_TXN` picks the version valid on the transaction date.
 - **Operability** (DuckDB): INCREMENTAL catch-up of two days and watermark; RANGE idempotency; dry run changes nothing; duplicate file skipped; reject threshold fails the gate; new ISO country onboarded, non-ISO rejected; disabled country held then replayed; run summary status ✅/⚠/❌ and alert dedupe.
+- **Consistency and rejects** (DuckDB): ageing refresh flips Stale at 91 days and Age on the birthday with no new version (FR-21); `TABLE_STATS` rows and flow balance after every scenario, and a forced double insert rolled back (FR-22); reject lifecycle: auto-retry after an alias, source feedback file, superseded by a corrected record, expiry, ignore needs a reason, archive (FR-23).
+- **Scale with injected faults**: `scripts/generate_data.py --rows 10_000_000 --fault-rate 0.5` injects bad rows per rule at known rates; the run's reject counts per rule must equal the injected counts exactly, and every flow balances.
 - Test names reference requirement IDs. CI command: `make test` (ruff + pytest + coverage).
 
 ## 11. Milestones (= commit plan, small incremental commits)
@@ -1057,8 +1335,8 @@ skypoints-pipeline/
 1. Scaffold: pyproject, ruff, pytest, Makefile, empty CLI. *(commit)*
 2. Reference config: countries + aliases, tiers; tests for mapping. *(commit)*
 3. Flat-file parser to Bronze (header-driven, lineage, record types) — FR-1, DQ-11..14. *(commit per rule group)*
-4. Silver cleansing view: standardisation + typing — FR-3, DQ-1..5, DQ-10. *(commits)*
-5. Derived columns — FR-4, FR-5. *(commit)*
+4. Silver cleansing view and the `SILVER.STG_MEMBER` staging load: standardisation + typing — FR-3, DQ-1..5, DQ-10. *(commits)*
+5. Derived columns in staging — FR-4, FR-5. *(commit)*
 6. Remaining DQ rules + rejects + DQ_RESULTS — §7. *(commits)*
 7. Silver SCD2 MERGE (latest wins, versions) — FR-6, FR-20. *(commits)*
 8. Gold country tables, publish and views — FR-7, DQ-6. *(commit)*
@@ -1073,6 +1351,10 @@ skypoints-pipeline/
 17. Run summary and alerts — FR-18, DQ-30. *(commit)*
 18. Snowflake ops SQL: retention, snapshots, rollback, warehouse sizing, alerts — FR-17, §3.5–§3.7. *(commit)*
 19. Event-driven start: notification integration, auto-refreshed stage, stream, `T_FILE_ARRIVAL`, completeness check — FR-19, §3.8. *(commit)*
+20. Rule catalogue and column spec: YAML, renderer, `CTL.DQ_RULE` / `CTL.COLUMN_SPEC` seeds, rule matrix fixtures — §7, DQ-31..35. *(commits; in practice built with milestones 4 and 6)*
+21. Table statistics, flow balance, Gold-vs-Silver check and invariants — FR-22, DQ-36, DQ-39. *(commit)*
+22. Ageing refresh and `CTL.AS_OF` — FR-21, DQ-38. *(commit)*
+23. Reject lifecycle: classes, replay, feedback file, ignore, archive, steward view — FR-23. *(commits)*
 
 ## 12. Assumptions, gray areas, open questions
 
@@ -1101,3 +1383,7 @@ Kept in one place: **[QUESTIONS.md](QUESTIONS.md)**. Short version of the assump
 | A-25 | The Source System writes a `_SUCCESS` marker per feed and `feed_date` **after** its last data file (optionally with file and record counts). Without it, completeness falls back to a configured file count plus a quiet period. |
 | A-26 | The landing storage account, the Event Grid subscription, the Storage Queue and the Snowflake account are in the **same Azure region**; the `Microsoft.EventGrid` resource provider is registered and the team can grant *Storage Queue Data Contributor* to Snowflake's service principal. |
 | A-27 | Member history is kept **as the pipeline learned it**: a version starts on the `FEED_DATE` that delivered it. A late file with older records does not rewrite the past; `FULL` rebuilds the history in business order when needed. Consumers need the current state daily and the history for analysis, not as-of-source-system time travel. |
+| A-28 | A file whose DOBs are clearly not `MMDDYYYY` (more than `DOB_FORMAT_FAIL_PCT` with a first pair above 12) is stopped as a whole (DQ-32) rather than loaded with wrong ages. |
+| A-29 | Rejects: auto-retry for 14 days, steward SLA 7 days, kept in Snowflake 90 days, then archived to Blob as Parquet. Table statistics are kept 400 days. |
+| A-30 | Country tables are sized by the **member base** (millions of rows), not by the daily feed volume (billions of records), so the daily ageing refresh rewriting the members whose Age or Stale flips is cheap. |
+| A-31 | The Source System can take a daily **reject feedback file** per feed and date (from `outbound/rejects/`) and resend corrected records in a later file. |

@@ -11,7 +11,7 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 | [BRD.md](docs/BRD.md) | Why: business problem, objectives, rules, scope |
 | [PRD.md](docs/PRD.md) | What and how: architecture, data model, requirements with acceptance criteria, DQ rules, milestones |
 | [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, open questions for stakeholders |
-| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start; ADR-013 medallion layers with SCD2 history) |
+| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start; ADR-013 medallion layers with SCD2 history; ADR-014 data quality framework, table statistics and reject lifecycle) |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed architecture diagram (SVG, editable draw.io and Mermaid) |
 | [docs/diagrams/](docs/diagrams/) | Architecture diagram sources (draw.io, Mermaid, SVG) |
 
@@ -22,13 +22,13 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 
 ```
  members_YYYYMMDD_*.txt ─┐   BRONZE        SILVER                                       GOLD
-                         ├─► (as-is,  ─► cleansing views ─► DQ gate ─► one SCD2 MERGE ─► GOLD.TABLE_INDIA, GOLD.TABLE_USA, ...
+                         ├─► (as-is,  ─► STG_MEMBER ──────► DQ gate ─► one SCD2 MERGE ─► GOLD.TABLE_INDIA, GOLD.TABLE_USA, ...
  redemptions_*.json ─────┘   transient,  (typed, Age,        │          MEMBER_HISTORY     (one per CTL.COUNTRY_CONTROL row,
                              TT 1 day)    Stale, flags)      ▼          V_MEMBER_CURRENT    enabled countries, TT 11 days)
                                                        SILVER.REJECTS   REDEMPTION       GOLD views: per country, V_MEMBER_HISTORY,
                                                                         (TT 7 days)      VW_MEMBER_REDEMPTIONS
 
- CTL: run requests + watermark, PIPELINE_RUN, STEP_LOG, FILE_REGISTRY, COUNTRY_CONTROL, DQ thresholds, alerts
+ CTL: run requests + watermark, PIPELINE_RUN, STEP_LOG, TABLE_STATS, FILE_REGISTRY, COUNTRY_CONTROL, DQ rules + thresholds, alerts
       → one run summary email per run, immediate alerts for failures / missing files / overdue / cost
 ```
 
@@ -36,11 +36,12 @@ Key design choices (details in PRD §2–§3):
 - **ELT in the warehouse**: set-based SQL scales to billions of rows; Python only orchestrates and validates config.
 - **Azure Blob landing + Snowflake external stage**: files never pass through a server of ours; S3/GCS would only change the stage definition.
 - **Snowflake for production, DuckDB locally**: same logic, two dialects. Tests and local runs work on a laptop with no cloud account.
-- **Medallion layers**: Bronze (as received), Silver (cleansed, one SCD2 member history), Gold (country tables). No staging copy and no separate master, so each member version is stored once.
+- **Medallion layers**: Bronze (as received), Silver (cleansed, one SCD2 member history), Gold (country tables). A small transient staging table (`SILVER.STG_MEMBER`) is refilled on every run with Age and Stale_Member derived; there is no separate master, so each member version is stored once.
 - **Bronze stores everything as strings**: one bad value never fails a billion-row load; bad rows are rejected later with a reason.
 - **History in Silver, tables in Gold**: `SILVER.MEMBER_HISTORY` keeps every version (country moves included) and `V_MEMBER_CURRENT` gives one row per member; Gold country tables are loaded from it, with views ready as the zero-storage alternative. A member can never be in two country tables.
 - **Incremental and idempotent**: file checksums in `CTL.FILE_REGISTRY`, MERGE everywhere, `as_of` = feed business date.
 - **Operable**: one entry point `SP_RUN_LOAD` (INCREMENTAL / RANGE / FULL, dry run), run and step audit, rejects with thresholds, a per-country on/off switch, zero-copy snapshots with one-call rollback, and one run summary email per run plus immediate alerts for urgent events.
+- **Data quality as a framework**: every rule is defined once (YAML catalogue rendered to SQL) and checked at file, row, set, cross-feed/cross-layer and run level; each run records rows per table and proves they add up (before + inserted − deleted = after); rejects are retried, replayed or sent back to the source by rule and cause, never reviewed row by row.
 - **Config-driven countries**: a new valid ISO country gets its table created and registered in `CTL.COUNTRY_CONTROL` automatically; aliases like `AU`, `PHIL` and the on/off switch live there too.
 
 ## Scaling to billions of rows/day (production)
@@ -72,7 +73,7 @@ uv run skypoints report     # loaded/rejected counts, rejects by rule, members p
 ## Walkthrough on sample data *(after build)*
 
 1. `make reset demo` on the sample feeds → show `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES` (from `PHIL`), `TABLE_CANADA`, `TABLE_AUSTRALIA` (from `AU`), with `AGE` and `STALE_MEMBER`.
-2. Show DQ warnings for IDs `22345` and `2256`, and the reconciliation summary.
+2. Show DQ warnings for IDs `22345` and `2256`, the reconciliation summary and `CTL.TABLE_STATS` (rows per table, flow balance). Run the rule-matrix fixture: every rule fires once on its own bad row.
 3. Load a day-2 file where member `223457` moves USA → IND. Show it left `TABLE_USA` and appears in `TABLE_INDIA` with `PREVIOUS_COUNTRY_CODE = USA`.
 4. Re-run day 2: nothing changes (idempotent, file marked `DUPLICATE` in the file registry).
 5. Disable `PHL`, load a PHL row (held), re-enable and watch it publish; `skypoints report` shows the run summary with ⚠ and the disabled-country reminder.

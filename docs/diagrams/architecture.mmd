@@ -20,8 +20,9 @@ flowchart LR
 
     subgraph silverLayer ["4. Silver - permanent, Time Travel 7 days"]
         cleanseView[["SILVER.V_MEMBER_CLEANSED view - trim, dates, country aliases, Age, Stale_Member, DQ flags, HELD if country disabled"]]
+        stgMember[("SILVER.STG_MEMBER staging - transient, emptied and refilled every run - typed, Age, Stale_Member, DQ flags")]
         flattenView[["SILVER.V_REDEMPTION_FLAT view - LATERAL FLATTEN"]]
-        dqGate{"DQ gate DQ-1 to DQ-30 - reject thresholds - PUBLISH or DRY_RUN"}
+        dqGate{"DQ gate DQ-1 to DQ-39 - rules from the catalogue - reject thresholds - PUBLISH or DRY_RUN"}
         scd2Merge[["One SCD2 MERGE - dedup, latest record wins, close old version, insert new - onboard new ISO countries"]]
         history[("SILVER.MEMBER_HISTORY - SCD2 VALID_FROM, VALID_TO, IS_CURRENT - clustered COUNTRY_CODE, FEED_DATE")]
         currentView[["SILVER.V_MEMBER_CURRENT view - IS_CURRENT, one row per member"]]
@@ -30,7 +31,8 @@ flowchart LR
     end
 
     subgraph goldLayer ["5. Gold - permanent, Time Travel 11 days"]
-        publish[["Publish changed members to enabled country tables - remove movers from old country"]]
+        publish[["Publish changed members to enabled country tables - remove movers from old country - DQ-36 and DQ-39 in the same transaction"]]
+        ageing[["Ageing refresh - Age and Stale_Member rewritten only where they flip - DQ-38"]]
         tIndia[("GOLD.TABLE_INDIA")]
         tUsa[("GOLD.TABLE_USA")]
         tOther[("GOLD.TABLE_xxx - auto-created for a new ISO country")]
@@ -43,8 +45,9 @@ flowchart LR
         runControl[("CTL.RUN_REQUEST and FEED_WATERMARK - mode, range, who")]
         fileRegistry[("CTL.FILE_REGISTRY - checksum, H header count, status")]
         refData[("REF.ISO_COUNTRY and REF.TIER")]
-        rejects[("SILVER.REJECTS - reason code - CTL.DQ_THRESHOLD")]
-        runAudit[("CTL.PIPELINE_RUN and STEP_LOG - rows per step")]
+        dqRules[("CTL.DQ_RULE and COLUMN_SPEC - each rule defined once as a SQL predicate")]
+        rejects[("SILVER.REJECTS - reason code and reject class - auto-retry, replay, feedback file to source, archive - CTL.DQ_THRESHOLD")]
+        runAudit[("CTL.PIPELINE_RUN, STEP_LOG and TABLE_STATS - rows per step and per table, flow balance")]
         notify(["Run summary email every run - immediate alerts: failed, files missing, overdue, cost"])
         countryControl[("CTL.COUNTRY_CONTROL - tables, aliases, on-off switch")]
     end
@@ -67,9 +70,12 @@ flowchart LR
     refData -.->|"ISO lookup"| cleanseView
     countryControl -.->|"Aliases, hold disabled"| cleanseView
     rawRedemption --> flattenView
-    cleanseView --> dqGate
+    cleanseView --> stgMember
+    stgMember --> dqGate
     flattenView --> dqGate
+    dqRules -.->|"Rendered rules"| dqGate
     dqGate -.->|"Invalid"| rejects
+    rejects -.->|"Replay fixed rows"| rawMember
     dqGate -.->|"Counts"| runAudit
     dqGate -->|"PUBLISH"| scd2Merge
     scd2Merge --> history
@@ -80,6 +86,9 @@ flowchart LR
     currentView --> publish
     countryControl -.->|"Enabled tables"| publish
     publish --> tIndia & tUsa & tOther
+    publish --> ageing
+    ageing -.->|"Refresh flips"| tIndia & tUsa & tOther
+    publish -.->|"Rows per table"| runAudit
     currentView --> countryViews
     history --> historyView
     silverRedemption --> joinView

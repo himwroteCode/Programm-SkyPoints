@@ -36,6 +36,11 @@
 | A-25 | The Source System writes a **`_SUCCESS` marker** per feed and `feed_date` after its last data file (optionally with file and record counts). A day is complete when both feeds have one (ADR-012). | Event-driven starts need an unambiguous "done" signal; a fixed time is either too early or too late. | Fall back to an expected file count per feed (config) plus a quiet period with no new files. |
 | A-26 | Landing storage account, **Event Grid** subscription, **Storage Queue** and the Snowflake account are in the **same Azure region**; the `Microsoft.EventGrid` provider is registered and Snowflake's service principal can be given *Storage Queue Data Contributor* on the queue. | Needed for the notification integration that auto-refreshes the stage (ADR-012); same region avoids egress and latency. | Without Event Grid, keep the CRON root at the cut-off and refresh the stage directory inside the run (works, but later and less precise). |
 | A-27 | Member **history is kept as the pipeline learned it** (SCD2 in `SILVER.MEMBER_HISTORY`, ADR-013): a version starts on the `FEED_DATE` that delivered it, and a late file with older records does not rewrite the past. Gold country tables hold the current version only and remove a member who moved (answers Q-4 as designed). | Keeps every change, including country moves, at one stored copy per version; the current state for the country tables is a filter on the same table. | If history must follow business dates exactly, run `FULL`, which rebuilds it in business order; if history is not wanted at all, Silver can keep only current rows. |
+| A-28 | A file whose DOBs are clearly **not `MMDDYYYY`** (more than `DOB_FORMAT_FAIL_PCT`, default 0.1%, have a first pair above 12) is stopped as a whole (DQ-32) instead of being loaded with wrong ages. | One wrong format assumption would corrupt every Age in the file; a few typos should not. | If DDMMYYYY is confirmed (Q-5), change the format in `config/member_layout.yaml`; the check then guards the new format. |
+| A-29 | **Reject handling defaults**: auto-retry for 14 days, steward SLA 7 days, rejects kept in Snowflake 90 days then archived to Blob as Parquet; table statistics kept 400 days (ADR-014). | Bounded backlog and storage at millions of rejects a day; a year of trends. | Values in `CTL.PIPELINE_CONFIG`, no code change. |
+| A-30 | **Country tables are sized by the member base** (millions of rows), not by the daily feed volume (billions of records). | The specification says "millions of members"; the billions are records per day. | The daily ageing refresh rewrites more partitions; switch Age and Stale to read-time computation in the Gold views (ADR-014). |
+| A-31 | The Source System can take a **daily reject feedback file** per feed and date (`outbound/rejects/`) and resend corrected records in a later file. | Most rejects can only be fixed at the source. | Until it can, `SOURCE_FIX` rejects are reported in the run summary only and expire after `REJECTS_KEEP_DAYS`. |
+| A-32 | **Staging holds one run only.** `SILVER.STG_MEMBER` is transient and refilled on every run with the typed rows, `Age` and `Stale_Member` (as of the feed date) and DQ flags. | The specification asks for a staging table with these derived columns; one run's rows are all the gate and the MERGE need, and history lives in `SILVER.MEMBER_HISTORY`. | If staging must keep several days for inspection, keep rows per `FEED_DATE` and purge after N days. |
 
 ## 2. Gray areas (ambiguous, vague or contradictory in the specification)
 
@@ -77,12 +82,15 @@
 | Spec sample file | Mateo | Country `PHIL` (non-ISO, 4 chars) | Alias map → `PHL` (DQ-9) |
 | Spec sample file | Jacob | Country `AU` (ISO-2) | Alias map → `AUS` (DQ-9) |
 | Spec sample file | Nora, Jacob | Member ID `22345`, `2256` shorter than others | DQ-5 warning |
-| Spec sample file | All | DOB `MMDDYYYY` vs others `YYYYMMDD` | A-3 |
-| Spec sample file | All | Post Code missing | A-4 |
-| Spec sample file | All | Same Enrollment/Flight/DOB/Agent for every member (looks copy-pasted test data) | DQ-15 logic still checked |
-| Spec sample file | All | Last flight 2012 → everyone is stale | FR-5 |
+| Spec sample file | All | DOB `MMDDYYYY` vs others `YYYYMMDD` | A-3, per-column format in `config/member_layout.yaml`, DQ-32 file check |
+| Spec sample file | All | Post Code missing | A-4, DQ-13 warning |
+| Spec sample file | Mateo, Nora, Jacob | State codes `NCR`, `ONT`, `VIC` (not all ISO-3166-2) | DQ-33 with aliases |
+| Column spec | — | Key column = Member Name | A-1; DQ-31 still checks the spec's key (Name + DOB under several IDs) |
+| Spec sample file | All | Same Enrollment/Flight/DOB/Agent for every member (looks copy-pasted test data) | DQ-15 logic still checked; profile in `CTL.TABLE_STATS` |
+| Spec sample file | All | Last flight 2012 → everyone is stale | FR-5; `STALE_PCT` per country in `CTL.TABLE_STATS` |
 | Spec staging sample | 4 rows | Agent_Name lost | DQ-26 |
-| Spec staging sample | All | DOB `3051985` leading zero lost | FR-3 padding |
+| Spec staging sample | All | DOB `3051985` leading zero lost | FR-3 padding, DQ-10 `REPAIRED` warning |
+| Spec staging sample | All | Columns renamed (`County`, `FLAG`, `Enroll_Dt`) | `SILVER.STG_MEMBER` columns follow `CTL.COLUMN_SPEC`; the sample names are mapped in its DDL comments; DQ-13 |
 | AUS.xlsx | Mike | DOB = text `NULL` | NULL handling, AGE NULL |
 | AUS.xlsx | Jonnathan | Enrollment `2021-13-13` invalid | DQ-3 reject |
 | USA.xlsx | All | Dates as ints, no leading zero | Excel adapter pads to 8 |
@@ -96,7 +104,7 @@
 2. Q-2: What decides **"latest"** when a member moves: Last Flight Date, file/extract date, or something else? (G-13)
 3. Q-3: Is each daily file a **full snapshot** or a **delta**? If full, should members missing from today's file be deactivated/deleted? (A-11)
 4. Q-4: When a member moves country, should they be **removed** from the old country table, or kept as history (SCD Type 2)? Do redemptions need the country **at the time of the transaction**? (G-27) *Designed: removed from the old Gold table; the full history is kept in Silver (SCD2) and `GOLD.VW_MEMBER_REDEMPTIONS` shows the country at transaction time (A-27). Confirm.*
-5. Q-5: What is the **DOB format**: MMDDYYYY or DDMMYYYY? (G-4)
+5. Q-5: What is the **DOB format**: MMDDYYYY or DDMMYYYY? (G-4) *Until answered, DQ-32 stops any file that is clearly not MMDDYYYY (A-28).*
 6. Q-6: What are the **Excel files** for: extra inputs, expected outputs, or test data? (G-24)
 
 **Should-ask (change rules/validation):**
@@ -106,7 +114,7 @@
 10. Q-10: Is **Post Code** sent or not? If yes, what format? (G-2, G-3)
 11. Q-11: What is the valid **Member ID** format/length? (G-10)
 12. Q-12: Keep extra source columns like `Individual or Corporate`? (G-25)
-13. Q-13: What should happen to **rejected rows**: reported back to the Source System, reprocessed next day, or just logged?
+13. Q-13: What should happen to **rejected rows**: reported back to the Source System, reprocessed next day, or just logged? *Designed: by reject class: auto-retry, config fix and replay, or a feedback file to the source; nothing is edited by hand (ADR-014, A-29, A-31). Confirm.*
 14. Q-14: Can the Source System write a **`_SUCCESS` marker** per feed after the last file of the day (ideally with file and record counts), and can the file have a **trailer record** with a row count/checksum? (G-19, A-25)
 15. Q-15: JSON: NDJSON vs array? Full list of `status` values? Can a txn be cancelled? Which date governs: payload `feed_date` or file name? (G-20..G-23)
 16. Q-16: What is the **SLA** (by what time must country tables be ready)? Do files arrive once a day, or **throughout the day**? Any near-real-time need? (Decides batch `COPY INTO` vs Snowpipe, A-18)
@@ -118,6 +126,8 @@
 - Q-22: Who receives the **run summary email** and the immediate alerts, what is the **files cut-off** and the **SLA** for country tables, and what monthly **credit budget** should the Resource Monitor watch? (A-24)
 - Q-23: Which Snowflake **edition** is used (Enterprise for Time Travel > 1 day)? Is 7 days on Silver and 11 days on Gold acceptable, or is there an audit requirement for longer? (A-21)
 - Q-24: Should new countries be **enabled automatically**, or created disabled until someone approves them? While a country is disabled, should its rows be **held** or dropped? (A-20, A-23)
+- Q-25: Can the Source System **consume a daily reject feedback file** and resend corrected records? Who on their side owns it? (A-31)
+- Q-26: Are the reject defaults acceptable (auto-retry 14 days, steward SLA 7 days, 90 days in Snowflake then archive), and **who is the data steward** for rejects and new rules? (A-29)
 
 **Nice-to-ask (delivery scope):**
 18. Q-18: Is a local engine (DuckDB) acceptable for development and CI, with the Snowflake SQL as the production version, or should we get a shared Snowflake dev account?
