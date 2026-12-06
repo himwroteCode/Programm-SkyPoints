@@ -44,3 +44,11 @@ def test_snowflake_dialect_uses_snowflake_functions():
     views = (OUT_DIR / "20_silver_views.sql").read_text(encoding="utf-8")
     assert "TRY_TO_DATE(" in views and "ARRAY_CONSTRUCT(" in views
     assert "try_strptime" not in views and "list_filter" not in views
+
+
+def test_render_writes_every_file_then_reports_no_change(tmp_path):
+    from skypoints.snowflake import write_all
+
+    config = load_config()
+    assert sorted(write_all(config, tmp_path)) == sorted(render_all(config))
+    assert write_all(config, tmp_path) == []
