@@ -187,3 +187,16 @@ Short records of the design decisions, so the reasoning behind the design stays 
   - The Source System has to accept a feedback file (A-31, Q-25); until it does, `SOURCE_FIX` rejects are only reported in the summary.
   - Retention and thresholds for rejects are placeholders to agree (A-29).
 
+
+## ADR-015 — Build choices for the local runtime and the Snowflake reference
+
+- **Status:** Accepted (2026-12-06)
+- **Context:** Building the core flow raised a few choices the design left open.
+- **Decision:**
+  - **One config, two dialects, rendered.** The DuckDB SQL (`sql/duckdb/`) and the Snowflake SQL (`sql/snowflake/templates/`) use `{{ }}` placeholders for config values and small dialect macros (`AGE`, `STALE`, `TO_DATE`, `FIT`, `ORDER_KEY`). Each business rule (completed years, the 90-day threshold, per-column date formats, lengths) is therefore written once per dialect. The Snowflake files are generated and committed; a test fails if they drift from their templates or from `config/`.
+  - **Bronze shape per engine.** Locally a Python reader splits each line and maps it by header name (it stands in for `COPY INTO`). In Snowflake, Bronze keeps the raw line and `V_MEMBER_CLEANSED` maps fields by header name with `CTL.COLUMN_SPEC.HEADER_ALIASES`, so `COPY INTO` never fails on content.
+  - **Excel member ids.** The Excel sheets number their rows 1, 2, 3 and carry no member id, so the adapter derives a stable 6-digit id (leading `9`) from the Member Name, the specification's key column. This is what makes Mike, present in USA.xlsx and AUS.xlsx, one member who moved. Production files carry real Member IDs (A-1).
+  - **Country at transaction time.** In `VW_MEMBER_REDEMPTIONS`, a member's first version also covers transactions dated before the member first arrived, so a redemption that predates the first profile still gets a country.
+  - **One local transaction for Silver and Gold.** Locally the SCD2 MERGE, the redemption MERGE, the Gold publish, the ageing refresh, the statistics and the invariants run in one DuckDB transaction; any failure leaves Silver and Gold as they were. Snowflake keeps them as separate tasks with the publish transaction as designed (§3.1).
+  - **Change hash per engine.** `RECORD_HASH` is MD5 in DuckDB and SHA-256 in Snowflake. Each engine compares only its own hashes.
+- **Consequences:** The Snowflake files have not been executed against an account; what is untested is listed in `sql/snowflake/README.md`. The derived Excel ids are a property of the sample adapter only.

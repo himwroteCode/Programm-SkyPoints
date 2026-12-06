@@ -2,7 +2,7 @@
 
 A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a daily pipe-delimited **member profile** file and a daily **JSON redemption** feed, validates them, derives **Age** and **Stale_Member**, routes each member to **exactly one country table** using **latest record wins**, and flattens redemptions into a table that joins back to members.
 
-> Status: **design complete, build pending.** This README describes the target solution. Sections marked *(after build)* are filled in as milestones land.
+> Status: **core flow built and tested** on DuckDB (140 tests, 94% line coverage), with the Snowflake version rendered from the same config. What is built and what stays design-only is listed under [Built vs designed](#built-vs-designed).
 
 ## Documents
 
@@ -11,7 +11,7 @@ A scalable ELT pipeline for the SkyPoints airline loyalty program. It ingests a 
 | [BRD.md](docs/BRD.md) | Why: business problem, objectives, rules, scope |
 | [PRD.md](docs/PRD.md) | What and how: architecture, data model, requirements with acceptance criteria, DQ rules, milestones |
 | [QUESTIONS.md](docs/QUESTIONS.md) | Assumptions, gray areas, data issues found, open questions for stakeholders |
-| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start; ADR-013 medallion layers with SCD2 history; ADR-014 data quality framework, table statistics and reject lifecycle) |
+| [DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADR-001 Snowflake + DuckDB, ADR-002 country tables, ADR-003 batch COPY INTO, ADR-004 Azure Blob landing, ADR-005 Snowflake Tasks, ADR-006 to ADR-011 operability: load modes, control tables, country control, retention, sizing, notifications; ADR-012 event-driven start; ADR-013 medallion layers with SCD2 history; ADR-014 data quality framework, table statistics and reject lifecycle; ADR-015 build choices for the local runtime and the Snowflake reference) |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed architecture diagram (SVG, editable draw.io and Mermaid) |
 | [docs/diagrams/](docs/diagrams/) | Architecture diagram sources (draw.io, Mermaid, SVG) |
 
@@ -55,36 +55,85 @@ Key design choices (details in PRD §2–§3):
 7. JSON lands as `VARIANT` and is flattened with `LATERAL FLATTEN`; no pre-parsing service needed.
 8. Orchestrated by a **Snowflake Tasks DAG**, one run per `feed_date`: COPY tasks in parallel → DQ gate → Silver MERGE → Gold country tables, plus a finalizer task that always closes the run and alerts on failure. A failed DQ gate stops every downstream task. Re-run or backfill with `CALL SP_RUN_LOAD('RANGE', from, to)` (or `SP_RERUN('YYYYMMDD')`), preview with `dry_run => TRUE`; resume a failed run with `EXECUTE TASK T_ROOT_DAILY RETRY LAST` ([ARCHITECTURE.md](docs/ARCHITECTURE.md#orchestration-snowflake-tasks-dag)).
 
-## Quick start *(after build)*
+## Quick start
 
 ```bash
-# Requirements: Python 3.11+, uv (or pip)
-uv sync                     # install deps
-make test                   # ruff + pytest + coverage
-make demo                   # runs the pipeline on the sample feeds into ./skypoints.duckdb
+# Requirements: Python 3.10+ and uv (https://docs.astral.sh/uv/)
+uv sync                      # install dependencies into .venv
+uv run pytest                # all tests (make test also runs ruff and coverage)
+uv run skypoints demo        # walkthrough on the sample feeds into ./skypoints.duckdb
 
-# Or step by step
+# One run over your own files
 uv run skypoints run --members data/sample/members_20240115_09000000.txt \
-                     --redemptions data/sample/redemptions_20240115_09000000.json \
-                     --feed-date 20240115
-uv run skypoints report     # loaded/rejected counts, rejects by rule, members per country
+                     --redemptions data/sample/redemptions_20240115_09000000.json
+uv run skypoints report      # runs, files, country tables, rejects and warnings by rule, moves, table stats
+uv run skypoints reset       # delete the local database
+
+uv run skypoints convert-excel data/sample/excel/AUS.xlsx --out aus_members.txt
+uv run skypoints sql render  # regenerate sql/snowflake/ after changing config/ or a template
 ```
 
-## Walkthrough on sample data *(after build)*
+`make test`, `make demo` and `make reset` wrap the same commands where `make` is available. The feed date comes from
+the file name (`members_YYYYMMDD_HHMMSSTT.txt`, `redemptions_YYYYMMDD_HHMMSSTT.json|ndjson`) or from `--feed-date`.
 
-1. `make reset demo` on the sample feeds → show `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES` (from `PHIL`), `TABLE_CANADA`, `TABLE_AUSTRALIA` (from `AU`), with `AGE` and `STALE_MEMBER`.
-2. Show DQ warnings for IDs `22345` and `2256`, the reconciliation summary and `CTL.TABLE_STATS` (rows per table, flow balance). Run the rule-matrix fixture: every rule fires once on its own bad row.
-3. Load a day-2 file where member `223457` moves USA → IND. Show it left `TABLE_USA` and appears in `TABLE_INDIA` with `PREVIOUS_COUNTRY_CODE = USA`.
-4. Re-run day 2: nothing changes (idempotent, file marked `DUPLICATE` in the file registry).
-5. Disable `PHL`, load a PHL row (held), re-enable and watch it publish; `skypoints report` shows the run summary with ⚠ and the disabled-country reminder.
-6. Load the redemption feed twice (PENDING → COMPLETED). Query `VW_MEMBER_REDEMPTIONS`.
-7. Load the Excel samples via the adapter: `Mike` ends up only in Australia; `Jonnathan` is rejected for an invalid enrollment date.
-8. Run `scripts/generate_data.py --rows 10_000_000` and show the timed run.
-9. Walk through `sql/snowflake/` as the production version.
+## Walkthrough on sample data
+
+`uv run skypoints demo` runs four steps on a fresh database and prints what each one shows:
+
+1. **Day 1, the specification sample** (`data/sample/members_20240115_*.txt` + the redemption JSON): one member in
+   each of `TABLE_USA`, `TABLE_INDIA`, `TABLE_PHILIPPINES` (from `PHIL`), `TABLE_CANADA`, `TABLE_AUSTRALIA` (from
+   `AU`), each with `AGE` 38 and `STALE_MEMBER = 'Y'`; DQ-5 warnings for IDs `22345` and `2256`; the missing
+   `Post_Code` column is reported, not fatal.
+2. **Day 2**: Elena (`223457`) flies again from India. `SILVER.MEMBER_HISTORY` closes her USA version and opens an
+   IND one; she leaves `TABLE_USA` and appears in `TABLE_INDIA` with `PREVIOUS_COUNTRY_CODE = 'USA'`. `RX10092`
+   goes from `PENDING` to `COMPLETED`. Rejected with their rule: a blank name (DQ-1), country `NZ` (DQ-9), negative
+   miles (DQ-21), a broken JSON line (DQ-20). A redemption for unknown member `999999` is shown as an orphan, and
+   `VW_MEMBER_REDEMPTIONS` gives `COUNTRY_AT_TXN = 'USA'` for her redemptions before the move.
+3. **Day 2 again**: both files are skipped as already loaded (checksum in `CTL.FILE_REGISTRY`); nothing changes.
+4. **Excel samples** through the adapter: Mike flies in the USA (2021-12-30), later in Australia (2022-08-01), so he
+   ends in `TABLE_AUSTRALIA` only, with no age (his DOB is the text `NULL`); Jonnathan is rejected for the
+   enrollment date `2021-13-13` (DQ-3).
+
+The run ends with `skypoints report`: runs, files, members per country table, rejects and warnings by rule,
+country moves, and the flow balance of every table in the last run.
+
+## Requirements map
+
+| Expected output | Where it is | Tests |
+|---|---|---|
+| 1. DDL for the raw/landing, staging and country tables | Snowflake: `sql/snowflake/00_schemas.sql` to `05_gold.sql` (+ `06_seed_config.sql`). DuckDB: `sql/duckdb/00_schemas.sql` to `05_gold.sql` | every integration test builds the schema |
+| 2. Staging table with Age and Stale_Member | `SILVER.STG_MEMBER`, loaded from `SILVER.V_MEMBER_CLEANSED` (`20_silver_views.sql`, `25_stage_members.sql`). Age = completed years at the feed date; Stale = more than 90 days since the last flight (or never flown) | `tests/integration/test_staging.py` |
+| 3. Split into country tables, latest record wins | SCD2 MERGE into `SILVER.MEMBER_HISTORY` (`40_merge_silver.sql`), `SILVER.V_MEMBER_CURRENT`, then `50_publish_gold.sql`: upsert into the member's country table, delete from the old one | `tests/integration/test_scd2.py`, `test_gold.py` |
+| 4. Flatten the JSON feed and join it back | `SILVER.V_REDEMPTION_FLAT` (`UNNEST` / `LATERAL FLATTEN`), `SILVER.REDEMPTION` (`60_redemptions.sql`), `GOLD.VW_MEMBER_REDEMPTIONS` (current country, country at transaction time, orphans) | `tests/integration/test_redemptions.py`, `tests/unit/test_json_feed.py` |
+| 5. Data validations | Rule catalogue `config/dq_rules.yaml` + column spec `config/member_layout.yaml`, rendered into both dialects; rejects in `SILVER.REJECTS`; invariants in `55_invariants.sql`; sample issue → rule → test in [PRD §7.1](docs/PRD.md#71-issues-visible-in-the-sample-data--rule--test) | `tests/dq/`, `tests/unit/test_catalogue.py` |
+| 6. Walkthrough | `skypoints demo`, `skypoints report`, `sql/snowflake/` as the production version | `tests/integration/test_demo.py` |
+
+## Built vs designed
+
+| Built and tested (DuckDB) | Designed only (docs) |
+|---|---|
+| Header-driven parsing of the member file, file-level checks (DQ-11..14), NDJSON / array / single-object JSON | Event-driven start: Event Grid, notification integration, triggered task (ADR-012) |
+| Bronze → `STG_MEMBER` with Age and Stale; cleansing view with alias mapping and per-column formats | Load modes `INCREMENTAL` / `RANGE` / `FULL`, watermark and dry run (ADR-006) |
+| Rule catalogue rendered to SQL; rejects with rule and class; DQ results; reject threshold (DQ-29) | Snapshots, rollback and retention jobs (ADR-009) |
+| SCD2 history, current view, Gold country tables and views, ageing refresh, table statistics | Run summary email and alerts (ADR-011) |
+| Redemption flatten, status rules, join view with country at transaction time | Reject lifecycle: replay, feedback file, expiry, archive (FR-23) |
+| Invariants DQ-6, DQ-25, DQ-36, DQ-38, DQ-39 inside the publish transaction (rolled back on failure) | Auto-onboarding of new ISO countries (FR-16); countries come from `config/countries.yaml` |
+| File registry (checksum, duplicates), run audit, CLI, Excel adapter | |
+| Snowflake SQL rendered from the same config; not run against an account ([sql/snowflake/README.md](sql/snowflake/README.md)) | |
 
 ## Project layout
 
-See PRD §9. Short version: `sql/{snowflake,duckdb}/`, `src/skypoints/{ingest,transform,dq}/`, `tests/{unit,integration,fixtures}/`, `config/`, `scripts/`.
+```
+config/            countries.yaml, member_layout.yaml (spec column table), dq_rules.yaml, pipeline.yaml
+sql/duckdb/        DDL, views and steps run by the pipeline and the tests ({{ }} placeholders filled from config/)
+sql/snowflake/     production version, rendered from sql/snowflake/templates/ by `skypoints sql render`
+src/skypoints/     cli.py, pipeline.py (one run), control.py, report.py, demo.py, snowflake.py, sqlgen.py, db.py
+  ingest/          flat_file.py, json_feed.py, excel_adapter.py, bronze.py
+  dq/              catalogue.py (YAML → SQL), gate.py, invariants.py
+  transform/       stage.py, scd2.py, publish_gold.py, redemptions.py
+tests/             unit/, dq/ (rule matrix), integration/ (DuckDB, end to end), fixtures/
+data/sample/       day 1 and day 2 feeds, Excel samples
+```
 
 ## Assumptions
 
