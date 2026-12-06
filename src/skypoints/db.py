@@ -92,5 +92,8 @@ def bootstrap(con: duckdb.DuckDBPyConnection, config: Config) -> None:
     for name in SCHEMA_FILES:
         run_file(con, name, config)
     seed_countries(con, config)
+    from skypoints.dq.gate import seed_rules  # local import: the gate module imports this one
+
+    seed_rules(con, config)
     for name in VIEW_FILES:
         run_file(con, name, config)

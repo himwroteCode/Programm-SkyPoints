@@ -1,0 +1,146 @@
+# Data quality rule catalogue: every rule is defined once, here, and rendered into SQL for DuckDB and
+# Snowflake (skypoints dq render). Python never evaluates a rule row by row.
+#
+#   ROW rules   `fails_when` is a SQL predicate over the cleansing view's columns. The first failing
+#               REJECT rule (in file order) becomes DQ_REJECT_REASON; every failing WARN rule is listed
+#               in DQ_WARNINGS.
+#   SET / FILE  `sql` returns one row per failure; its row count is recorded in CTL.DQ_RESULTS.
+#   others      `checked_in` names where the rule is enforced.
+# Values in {{ }} come from config/pipeline.yaml.
+rules:
+  # ---- member file: file level ---------------------------------------------------------------------
+  - id: DQ-11
+    description: Record type is H, D or T; any other line is rejected
+    feed: MEMBER
+    level: FILE
+    severity: REJECT
+    reject_class: SOURCE_FIX
+    checked_in: sql/duckdb/30_dq.sql
+  - id: DQ-12
+    description: Exactly one header, on the first line; trailer count (if present) = detail rows
+    feed: MEMBER
+    level: FILE
+    severity: FAIL_FILE
+    reject_class: CONFIG_FIX
+    checked_in: src/skypoints/ingest/flat_file.py
+  - id: DQ-13
+    description: Header has every mandatory column (by name); missing optional or unknown columns are reported
+    feed: MEMBER
+    level: FILE
+    severity: FAIL_FILE
+    reject_class: CONFIG_FIX
+    checked_in: src/skypoints/ingest/flat_file.py
+  - id: DQ-32
+    description: DOB format profile - too many DOBs whose first pair is above 12 means the file is not MMDDYYYY
+    feed: MEMBER
+    level: FILE
+    severity: FAIL_FILE
+    reject_class: CONFIG_FIX
+    sql: |
+      SELECT SOURCE_FILE
+      FROM BRONZE.MEMBER_PROFILE_RAW
+      WHERE RUN_ID = $run_id AND RECORD_TYPE = 'D' AND length(trim(DOB)) IN (7, 8)
+      GROUP BY SOURCE_FILE
+      HAVING 100.0 * sum(CASE WHEN TRY_CAST(substr(lpad(trim(DOB), 8, '0'), 1, 2) AS INTEGER) > 12
+                              THEN 1 ELSE 0 END) / count(*) > {{ dob_format_fail_pct }}
+
+  # ---- member file: row level, in precedence order ----------------------------------------------------
+  - id: DQ-14
+    description: Field count of the detail row equals the header's
+    feed: MEMBER
+    level: ROW
+    severity: REJECT
+    reject_class: SOURCE_FIX
+    fails_when: FIELD_COUNT <> HEADER_FIELD_COUNT
+  - generated: member_columns     # DQ-1, DQ-2, DQ-3 (mandatory) and DQ-4 (length) from member_layout.yaml
+  - id: DQ-9
+    description: Country maps to a configured country through its aliases
+    feed: MEMBER
+    level: ROW
+    severity: REJECT
+    reject_class: AUTO_RETRY      # retried automatically once an alias or country is added
+    fails_when: COUNTRY_CODE IS NULL
+  - id: DQ-5
+    description: Member ID is digits only and has the expected length
+    feed: MEMBER
+    level: ROW
+    severity: WARN
+    fails_when: NOT MEMBER_ID_IS_DIGITS OR length(MEMBER_ID) <> {{ member_id_length }}
+  - id: DQ-10
+    description: Optional dates parse when present; a 7-digit DOB is padded and flagged as repaired
+    feed: MEMBER
+    level: ROW
+    severity: WARN
+    fails_when: >-
+      (LAST_FLIGHT_DATE_S IS NOT NULL AND LAST_FLIGHT_DATE IS NULL)
+      OR (DOB_S IS NOT NULL AND DOB IS NULL) OR DOB_REPAIRED
+  - id: DQ-15
+    description: Date logic - DOB before enrollment, enrollment not after last flight, no date after the feed date
+    feed: MEMBER
+    level: ROW
+    severity: WARN
+    fails_when: >-
+      DOB >= ENROLLMENT_DATE OR LAST_FLIGHT_DATE < ENROLLMENT_DATE
+      OR LAST_FLIGHT_DATE > FEED_DATE OR ENROLLMENT_DATE > FEED_DATE
+  - id: DQ-16
+    description: Age is plausible
+    feed: MEMBER
+    level: ROW
+    severity: WARN
+    fails_when: AGE < {{ min_age }} OR AGE > {{ max_age }}
+  - id: DQ-17
+    description: Tier code is a known tier
+    feed: MEMBER
+    level: ROW
+    severity: WARN
+    fails_when: TIER_CODE NOT IN ({{ tiers }})
+  - id: DQ-18
+    description: Is_Active is a known flag
+    feed: MEMBER
+    level: ROW
+    severity: WARN
+    fails_when: IS_ACTIVE NOT IN ({{ active_flags }})
+
+  # ---- member file: set level --------------------------------------------------------------------------
+  - id: DQ-7
+    description: Duplicate Member ID within one file (resolved by latest record wins, but counted)
+    feed: MEMBER
+    level: SET
+    severity: WARN
+    sql: |
+      SELECT SOURCE_FILE, MEMBER_ID FROM SILVER.STG_MEMBER
+      WHERE MEMBER_ID IS NOT NULL
+      GROUP BY SOURCE_FILE, MEMBER_ID HAVING count(*) > 1
+  - id: DQ-8
+    description: Same Member ID with a different Member Name (in the run, or against the current version)
+    feed: MEMBER
+    level: SET
+    severity: WARN
+    sql: |
+      SELECT MEMBER_ID FROM SILVER.STG_MEMBER
+      WHERE MEMBER_ID IS NOT NULL
+      GROUP BY MEMBER_ID HAVING count(DISTINCT upper(MEMBER_NAME)) > 1
+      UNION
+      SELECT s.MEMBER_ID FROM SILVER.STG_MEMBER s
+      JOIN SILVER.MEMBER_HISTORY h ON h.MEMBER_ID = s.MEMBER_ID AND h.IS_CURRENT
+      WHERE upper(s.MEMBER_NAME) <> upper(h.MEMBER_NAME)
+  - id: DQ-31
+    description: Possible duplicate enrolment - same Member Name and DOB under more than one Member ID (the spec's key)
+    feed: MEMBER
+    level: SET
+    severity: WARN
+    sql: |
+      SELECT upper(MEMBER_NAME), DOB
+      FROM (SELECT MEMBER_ID, MEMBER_NAME, DOB FROM SILVER.STG_MEMBER WHERE DQ_REJECT_REASON IS NULL
+            UNION
+            SELECT MEMBER_ID, MEMBER_NAME, DOB FROM SILVER.MEMBER_HISTORY WHERE IS_CURRENT) m
+      WHERE DOB IS NOT NULL
+      GROUP BY upper(MEMBER_NAME), DOB HAVING count(DISTINCT MEMBER_ID) > 1
+
+  # ---- run level -----------------------------------------------------------------------------------
+  - id: DQ-29
+    description: Reject rate above the soft (warn) or hard (fail) limit in pipeline.yaml
+    feed: ALL
+    level: RUN
+    severity: FAIL_RUN
+    checked_in: src/skypoints/dq/gate.py
