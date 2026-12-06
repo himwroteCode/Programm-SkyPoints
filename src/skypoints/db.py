@@ -97,3 +97,6 @@ def bootstrap(con: duckdb.DuckDBPyConnection, config: Config) -> None:
     seed_rules(con, config)
     for name in VIEW_FILES:
         run_file(con, name, config)
+    from skypoints.transform.publish_gold import ensure_gold
+
+    ensure_gold(con, config)

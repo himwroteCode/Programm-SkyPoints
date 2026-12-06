@@ -39,3 +39,19 @@ CREATE TABLE IF NOT EXISTS CTL.AS_OF (
     UPDATED_AT        TIMESTAMP
 );
 INSERT INTO CTL.AS_OF SELECT NULL, NULL, current_timestamp WHERE NOT EXISTS (SELECT 1 FROM CTL.AS_OF);
+
+-- Rows per table per run, and the proof that they add up (DQ-39).
+CREATE TABLE IF NOT EXISTS CTL.TABLE_STATS (
+    RUN_ID          VARCHAR,
+    AS_OF_DATE      DATE,
+    TABLE_NAME      VARCHAR,
+    COUNTRY_CODE    VARCHAR,
+    ROWS_BEFORE     BIGINT,
+    ROWS_INSERTED   BIGINT,
+    ROWS_UPDATED    BIGINT,
+    ROWS_DELETED    BIGINT,
+    ROWS_AFTER      BIGINT,
+    FLOW_BALANCED   BOOLEAN,             -- before + inserted - deleted = after
+    STALE_PCT       DECIMAL(5, 2),
+    CAPTURED_AT     TIMESTAMP
+);

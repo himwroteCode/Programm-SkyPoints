@@ -32,9 +32,11 @@ def check_invariants(
     extra: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """Returns {check name: violating rows} for every failing check; empty when all hold."""
+    from skypoints.transform.publish_gold import gold_union
+
     wanted = set(layers)
     failures = {}
-    for layer, name, sql in load_checks(config, extra):
+    for layer, name, sql in load_checks(config, {"gold_union": gold_union(con), **(extra or {})}):
         if layer in wanted:
             count = len(con.execute(sql).fetchall())
             if count:
