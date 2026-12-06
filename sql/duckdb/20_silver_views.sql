@@ -60,3 +60,29 @@ SELECT derived.*,
        {{ member_reject_reason }}                                             AS DQ_REJECT_REASON,
        {{ member_warnings }}                                                  AS DQ_WARNINGS
 FROM derived;
+
+-- SILVER.V_MEMBER_CURRENT: exactly one row per member (DQ-6). AGE and STALE_MEMBER are recomputed as of
+-- CTL.AS_OF so the current state never shows a value that was only true on the day the version arrived.
+-- PREVIOUS_COUNTRY_CODE = the country the member last moved from (NULL if never moved).
+CREATE OR REPLACE VIEW SILVER.V_MEMBER_CURRENT AS
+WITH moves AS (
+    SELECT h.*, lag(COUNTRY_CODE) OVER (PARTITION BY MEMBER_ID ORDER BY VALID_FROM) AS PREV_VERSION_COUNTRY
+    FROM SILVER.MEMBER_HISTORY h
+),
+last_move AS (
+    SELECT *,
+           last_value(CASE WHEN PREV_VERSION_COUNTRY <> COUNTRY_CODE THEN PREV_VERSION_COUNTRY END IGNORE NULLS)
+               OVER (PARTITION BY MEMBER_ID ORDER BY VALID_FROM
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)                  AS PREVIOUS_COUNTRY_CODE
+    FROM moves
+)
+SELECT m.MEMBER_ID, m.MEMBER_NAME, m.ENROLLMENT_DATE, m.LAST_FLIGHT_DATE, m.TIER_CODE, m.AGENT_NAME, m.STATE,
+       m.COUNTRY_CODE, m.POST_CODE, m.DOB, m.IS_ACTIVE,
+       {{ AGE(m.DOB, a.AS_OF_DATE) }}                          AS AGE,
+       {{ DAYS(m.LAST_FLIGHT_DATE, a.AS_OF_DATE) }}            AS DAYS_SINCE_LAST_FLIGHT,
+       {{ STALE(m.LAST_FLIGHT_DATE, a.AS_OF_DATE) }}           AS STALE_MEMBER,
+       m.PREVIOUS_COUNTRY_CODE, m.VALID_FROM, m.RECORD_HASH, m.DQ_WARNINGS, m.SOURCE_FILE, m.SOURCE_LINE_NO,
+       m.FEED_DATE, m.LAST_RUN_ID, a.AS_OF_DATE
+FROM last_move m
+CROSS JOIN CTL.AS_OF a
+WHERE m.IS_CURRENT;

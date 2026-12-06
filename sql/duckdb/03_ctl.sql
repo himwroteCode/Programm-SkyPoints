@@ -30,3 +30,12 @@ CREATE TABLE IF NOT EXISTS CTL.DQ_RESULTS (
     CHECKED_ROWS BIGINT,
     RUN_AT       TIMESTAMP
 );
+
+-- The date Age and Stale_Member are computed against in the current view and Gold (FR-21).
+-- One row; moves forward only.
+CREATE TABLE IF NOT EXISTS CTL.AS_OF (
+    AS_OF_DATE        DATE,
+    UPDATED_BY_RUN_ID VARCHAR,
+    UPDATED_AT        TIMESTAMP
+);
+INSERT INTO CTL.AS_OF SELECT NULL, NULL, current_timestamp WHERE NOT EXISTS (SELECT 1 FROM CTL.AS_OF);

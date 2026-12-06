@@ -44,6 +44,9 @@ def duckdb_macros(config: Config) -> dict[str, Macro]:
         "TO_DATE": to_date,
         "FIT": fit,
         "DIGITS_ONLY": lambda expr: f"regexp_full_match({expr}, '[0-9]+')",
+        "ORDER_KEY": lambda last_flight, feed_date: (
+            f"strftime(coalesce({last_flight}, DATE '0001-01-01'), '%Y%m%d') || strftime({feed_date}, '%Y%m%d')"
+        ),
         "DAYS": lambda start, end: f"date_diff('day', {start}, {end})",
         "AGE": lambda dob, ref: (
             f"(date_diff('year', {dob}, {ref}) - "
