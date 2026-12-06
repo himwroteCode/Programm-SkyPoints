@@ -63,9 +63,48 @@ def duckdb_macros(config: Config) -> dict[str, Macro]:
     }
 
 
+SNOWFLAKE_FORMATS = {"YYYYMMDD": "YYYYMMDD", "MMDDYYYY": "MMDDYYYY", "DDMMYYYY": "DDMMYYYY"}
+
+
+def snowflake_macros(config: Config) -> dict[str, Macro]:
+    """The same business rules as duckdb_macros, in Snowflake SQL."""
+    stale_days = int(config.params["stale_after_days"])
+    layout = config.member_layout
+
+    def parse_date(expr: str, fmt: str) -> str:
+        return f"IFF(REGEXP_LIKE({expr}, '[0-9]{{8}}'), TRY_TO_DATE({expr}, '{SNOWFLAKE_FORMATS[fmt]}'), NULL)"
+
+    def fit(expr: str, column: str) -> str:
+        col = layout.column(column)
+        if col.mandatory or col.length is None:
+            return expr
+        return f"IFF(LENGTH({expr}) > {col.length}, NULL, {expr})"
+
+    return {
+        "PARSE_DATE": parse_date,
+        "TO_DATE": lambda expr, column: parse_date(expr, layout.column(column).format or "YYYYMMDD"),
+        "CLEAN": lambda expr: f"IFF(UPPER(TRIM({expr})) IN ('', 'NULL'), NULL, TRIM({expr}))",
+        "FIT": fit,
+        "DIGITS_ONLY": lambda expr: f"REGEXP_LIKE({expr}, '[0-9]+')",
+        "ORDER_KEY": lambda last_flight, feed_date: (
+            f"TO_CHAR(COALESCE({last_flight}, '0001-01-01'::DATE), 'YYYYMMDD') || TO_CHAR({feed_date}, 'YYYYMMDD')"
+        ),
+        "DAYS": lambda start, end: f"DATEDIFF(day, {start}, {end})",
+        "AGE": lambda dob, ref: (
+            f"(DATEDIFF(year, {dob}, {ref}) - IFF(TO_CHAR({dob}, 'MMDD') > TO_CHAR({ref}, 'MMDD'), 1, 0))"
+        ),
+        "STALE": lambda last_flight, ref: (
+            f"IFF({last_flight} IS NULL OR DATEDIFF(day, {last_flight}, {ref}) > {stale_days}, 'Y', 'N')"
+        ),
+    }
+
+
 def variables(config: Config) -> dict[str, str]:
     p = config.params
+    limits = p["reject_threshold"]
     return {
+        "min_rows": str(int(limits["min_rows"])),
+        "max_reject_pct": str(float(limits["max_pct"])),
         "stale_after_days": str(int(p["stale_after_days"])),
         "member_id_length": str(int(p["member_id_length"])),
         "tiers": _sql_list(p["tiers"]),
@@ -87,9 +126,12 @@ def render(sql: str, values: Mapping[str, str], macros: Mapping[str, Macro]) -> 
             if name not in values:
                 raise KeyError(f"no value for template variable {{{{ {name} }}}}")
             return values[name]
-        if name not in macros:
+        quoted = name.endswith("_Q") and name[:-2] in macros  # for SQL inside a string literal
+        macro = macros.get(name[:-2] if quoted else name)
+        if macro is None:
             raise KeyError(f"unknown SQL macro {name}()")
-        return macros[name](*[a.strip() for a in args.split(",")])
+        sql = macro(*[a.strip() for a in args.split(",")])
+        return sql.replace("'", "''") if quoted else sql
 
     for _ in range(5):
         rendered = _PLACEHOLDER.sub(replace, sql)

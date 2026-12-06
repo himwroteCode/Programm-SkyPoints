@@ -37,6 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
     demo = commands.add_parser("demo", help="walk through the sample feeds day by day on a fresh database")
     demo.add_argument("--db", default=DEFAULT_DB)
 
+    sql = commands.add_parser("sql", help="Snowflake reference SQL")
+    sql.add_argument("action", choices=["render"], help="render sql/snowflake/ from its templates and config/")
+
     excel = commands.add_parser("convert-excel", help="convert an Excel sample to the member file layout")
     excel.add_argument("workbook", type=Path)
     excel.add_argument("--out", type=Path, required=True, help="member file to write")
@@ -100,7 +103,17 @@ def cmd_convert_excel(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sql(args: argparse.Namespace) -> int:
+    from skypoints.config import load_config
+    from skypoints.snowflake import write_all
+
+    changed = write_all(load_config())
+    print("rendered sql/snowflake/: " + (", ".join(changed) if changed else "no changes"))
+    return 0
+
+
 COMMANDS = {
+    "sql": cmd_sql,
     "run": cmd_run,
     "report": cmd_report,
     "reset": cmd_reset,

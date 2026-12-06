@@ -1,5 +1,5 @@
--- SILVER views (FR-3..FR-5, FR-8, FR-21). Template: {{ }} placeholders are filled from config/ (formats,
--- lengths, the stale threshold, the DQ rule catalogue) by `skypoints sql render`.
+-- SILVER views (FR-3..FR-5, FR-8, FR-21). Formats, lengths, the stale threshold and the DQ expressions come from
+-- config/ (member_layout.yaml, pipeline.yaml, dq_rules.yaml).
 USE SCHEMA SKYPOINTS.SILVER;
 
 -- Bronze member lines → typed, standardised, derived and flagged. Columns are mapped by header name
